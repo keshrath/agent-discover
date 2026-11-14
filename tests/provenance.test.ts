@@ -83,8 +83,20 @@ describe('npm', () => {
     expect(fed.provenance.checks).toEqual([
       expect.objectContaining({ id: 'npm_mcp_name', status: 'skipped' }),
     ]);
-    const err = await checkProvenance(planFor('npm', 'missing', '1.0.0'));
-    expect(err.provenance.checks[1]).toMatchObject({ status: 'error', detail: '404 Not Found' });
+    routes['https://registry.npmjs.org/flaky/1.0.0'] = () => json({}, 503);
+    const err = await checkProvenance(planFor('npm', 'flaky', '1.0.0'));
+    expect(err.provenance.checks[1]).toMatchObject({ status: 'error' });
+    expect(err.blocked).toBeUndefined();
+  });
+
+  it('a package that is not published fails and blocks the plan: its name could be squatted', async () => {
+    const plan = await checkProvenance(planFor('npm', 'missing', '1.0.0'));
+    expect(plan.provenance.checks[1]).toMatchObject({
+      status: 'fail',
+      detail: 'missing@1.0.0 on npm is not published',
+      missing: true,
+    });
+    expect(plan.blocked).toMatch(/missing@1\.0\.0 on npm is not published: anyone could publish/);
   });
 
   it('npmLatestVersion reads dist-tag latest', async () => {

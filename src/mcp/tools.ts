@@ -170,7 +170,7 @@ async function proposedPlan(rt: McpRuntime, a: z.infer<typeof installArgs>): Pro
   if (a.server) {
     if (a.env || a.headers) {
       throw new ValidationError(
-        'env and headers apply only to a manual install; the user sets the secrets of a registry/npm/PyPI server in /discover',
+        'env and headers apply only to a manual install; the user sets the secrets of a registry/npm/PyPI server with `agent-discover secret set <server> <KEY>` in a terminal',
       );
     }
     const server = a.name ? rt.app.servers.get(a.name) : null;
@@ -248,9 +248,15 @@ function planView(plan: InstallPlan): PlanView {
   };
 }
 
-const consentSchema = z.object({ confirm: z.boolean().describe('Install and start this server') });
+// Accept is the consent. The one field says what Accept does and starts set (`default`), so a
+// form that sends untouched fields unset, as most do, still answers validly: only an explicit
+// `false` declines. A required boolean with no default made a plain Accept fail validation,
+// recorded as a decline.
+const consentSchema = z.object({
+  confirm: z.boolean().default(true).describe('Install and start this server'),
+});
 const approveSchema = z.object({
-  confirm: z.boolean().describe('Approve the changed tools and lift the quarantine'),
+  confirm: z.boolean().default(true).describe('Approve the changed tools and lift the quarantine'),
 });
 
 function clip(text: string, max = 300): string {
@@ -308,11 +314,14 @@ async function confirm(
   const response = answered
     ? inputResponse(ctx.mcpReq.inputResponses, 'consent')
     : { kind: 'missing' as const };
-  if (response.kind === 'elicit' && response.action !== 'accept') return { kind: 'declined' };
-  const consent = answered
-    ? acceptedContent(ctx.mcpReq.inputResponses, 'consent', request.schema)
-    : undefined;
-  if (consent) return consent.confirm ? { kind: 'accepted' } : { kind: 'declined' };
+  if (response.kind === 'elicit') {
+    if (response.action !== 'accept') return { kind: 'declined' };
+    // A bare Accept (no content) consents; content must be valid to count, so a buggy form or
+    // `{ confirm: 'false' }` is no consent.
+    const consent = acceptedContent(ctx.mcpReq.inputResponses, 'consent', request.schema);
+    if (response.content !== undefined && !consent) return { kind: 'declined' };
+    return consent?.confirm === false ? { kind: 'declined' } : { kind: 'accepted' };
+  }
   if (!clientCanElicit(rt.server, ctx)) {
     return { kind: 'pending', result: request.noElicitation() };
   }

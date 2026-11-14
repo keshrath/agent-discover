@@ -17,9 +17,29 @@ import type {
 } from '../types.js';
 import { ConflictError, NotFoundError, ValidationError } from '../types.js';
 
-const VALID_NAME = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
 const TRANSPORTS: ReadonlySet<string> = new Set(['stdio', 'sse', 'streamable-http']);
-const HEADER_NAME = /^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/;
+/**
+ * Env var and header names, and so the secret keys that fill them: shell-safe words. The pane
+ * and the docs show `agent-discover secret set <server> <KEY>` to copy into a shell, so a name
+ * may hold nothing a shell reads (`$`, backquotes, `;`, `|`, `&`, quotes, spaces).
+ */
+export const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const HEADER_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+/** A secret key: an env var or a header name. */
+export const isSecretKey = (k: string) => ENV_NAME.test(k) || HEADER_NAME.test(k);
+/** The name of a server: shell-safe too (it is part of the same command). */
+export const isServerName = (n: string) =>
+  /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(n) && !n.includes('__');
+/** Why a set of env and header names cannot be stored, or null. */
+export function unsafeNames(
+  env: Record<string, string>,
+  headers: Record<string, string>,
+): string | null {
+  const env1 = Object.keys(env).find((k) => !ENV_NAME.test(k));
+  if (env1 !== undefined) return `env var name "${env1}" is not a plain name (letters, digits, _)`;
+  const h = Object.keys(headers).find((k) => !HEADER_NAME.test(k));
+  return h === undefined ? null : `header name "${h}" is not a plain name (letters, digits, - _ .)`;
+}
 
 interface ServerRow {
   id: number;
@@ -84,7 +104,10 @@ function validateShape(s: {
   args?: string[];
   url?: string | null;
   headers?: Record<string, string>;
+  env?: Record<string, string>;
 }): void {
+  const unsafe = unsafeNames(s.env ?? {}, s.headers ?? {});
+  if (unsafe) throw new ValidationError(unsafe);
   if (!TRANSPORTS.has(s.transport)) {
     throw new ValidationError(`transport must be stdio, sse or streamable-http`);
   }
@@ -112,7 +135,7 @@ function validateShape(s: {
 /** Throws ValidationError unless `input` describes a connectable server. */
 export function validateServerInput(input: ServerInput): void {
   if (!input.name) throw new ValidationError('name is required');
-  if (!VALID_NAME.test(input.name)) {
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(input.name)) {
     throw new ValidationError(
       `Invalid name "${input.name}" — use alphanumeric, dash, underscore, dot only`,
     );
@@ -127,6 +150,7 @@ export function validateServerInput(input: ServerInput): void {
     args: input.args,
     url: input.url,
     headers: input.headers,
+    env: input.env,
   });
 }
 
@@ -175,6 +199,12 @@ export function toConfig(server: ServerEntry, secrets: Record<string, string>): 
 export class ServerStore {
   constructor(private readonly db: Db) {}
 
+  /** Overwrites freed pages and truncates the WAL: a value removed from a row is gone. */
+  scrub(): void {
+    this.db.raw.pragma('secure_delete = ON');
+    this.db.raw.pragma('wal_checkpoint(TRUNCATE)');
+  }
+
   create(input: ServerInput): ServerEntry {
     validateServerInput(input);
     const transport = input.transport ?? 'stdio';
@@ -214,6 +244,7 @@ export class ServerStore {
       args: updates.args ?? existing.args,
       url: updates.url ?? existing.url,
       headers: updates.headers ?? existing.headers,
+      env: updates.env ?? existing.env,
     };
     validateShape(merged);
 

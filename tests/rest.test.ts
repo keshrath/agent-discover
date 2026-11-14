@@ -64,6 +64,18 @@ describe('servers via REST', () => {
     expect((await api(`/api/servers/${server.id}`)).status).toBe(404);
   });
 
+  it('GET /api/logs?kind= lists only that kind: a question asked is no call', async () => {
+    d.ctx.logs.push('asker', 'elicitation/create', 'Which table?', 0, true, 'elicitation');
+    d.ctx.logs.push('asker', 'book', '', 12, true);
+    const r = (await (await api('/api/logs?kind=call')).json()) as {
+      entries: Array<{ tool: string }>;
+      total: number;
+    };
+    expect(r.entries.map((e) => e.tool)).toEqual(['book']);
+    expect(r.total).toBe(1);
+    expect(((await (await api('/api/logs')).json()) as { total: number }).total).toBe(2);
+  });
+
   it('stores remote url and declared headers in their own fields, header values masked out', async () => {
     const res = await api('/api/servers', {
       method: 'POST',

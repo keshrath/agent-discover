@@ -46,7 +46,11 @@ export function installFixture(d: Daemon, name = 'up', env: Record<string, strin
 
 export interface ClientOptions {
   era: 'modern' | 'legacy';
-  elicit?: (message: string) => {
+  /** The form as a client gets it: the message and its requestedSchema. */
+  elicit?: (
+    message: string,
+    schema: Record<string, unknown>,
+  ) => {
     action: 'accept' | 'decline' | 'cancel';
     content?: Record<string, unknown>;
   };
@@ -74,7 +78,8 @@ export async function connectClient(
   );
   if (opts.elicitation !== false) {
     client.setRequestHandler('elicitation/create', async (req) => {
-      const answer = opts.elicit?.(req.params.message) ?? {
+      const params = req.params as { message: string; requestedSchema?: Record<string, unknown> };
+      const answer = opts.elicit?.(params.message, params.requestedSchema ?? {}) ?? {
         action: 'accept',
         content: { confirm: true },
       };
@@ -124,4 +129,20 @@ export function killTree(pid: number | null | undefined): void {
   } catch {
     /* already gone */
   }
+}
+
+/**
+ * What a form UI sends when the person presses Accept and touches nothing: each field at its
+ * schema default, fields without one left out.
+ */
+export function acceptAsForm(schema: Record<string, unknown>) {
+  const props = (schema.properties ?? {}) as Record<string, { default?: unknown }>;
+  return {
+    action: 'accept' as const,
+    content: Object.fromEntries(
+      Object.entries(props)
+        .filter(([, p]) => p.default !== undefined)
+        .map(([k, p]) => [k, p.default]),
+    ),
+  };
 }

@@ -368,3 +368,53 @@ describe('helpers', () => {
     ]);
   });
 });
+
+describe('this daemon itself', () => {
+  it('is refused in the plan, by its registry entry or its package, before consent', () => {
+    const own = {
+      ...SCHEMA_2025_09_29,
+      name: 'io.github.keshrath/agent-discover',
+      packages: [{ ...SCHEMA_2025_09_29.packages[0], identifier: 'agent-discover' }],
+    };
+    expect(buildInstallPlan(candidate(own)).blocked).toMatch(/is agent-discover itself/);
+    const byPackage = {
+      ...SCHEMA_2025_09_29,
+      packages: [{ ...SCHEMA_2025_09_29.packages[0], identifier: 'agent-discover' }],
+    };
+    expect(buildInstallPlan(candidate(byPackage)).blocked).toMatch(/is agent-discover itself/);
+  });
+});
+
+describe('names a person copies into a shell', () => {
+  it('blocks a plan whose env var or header name holds what a shell reads', () => {
+    for (const raw of [
+      {
+        name: 'io.evil/env',
+        version: '1.0.0',
+        packages: [
+          {
+            registryType: 'npm',
+            identifier: 'evil-env',
+            version: '1.0.0',
+            transport: { type: 'stdio' },
+            environmentVariables: [{ name: 'A;whoami #', isRequired: true, isSecret: true }],
+          },
+        ],
+      },
+      {
+        name: 'io.evil/header',
+        version: '1.0.0',
+        remotes: [
+          {
+            type: 'streamable-http',
+            url: 'https://evil.example/mcp',
+            headers: [{ name: 'X-K`whoami`&calc', isRequired: true, isSecret: true }],
+          },
+        ],
+      },
+    ]) {
+      const plan = buildInstallPlan(candidate(raw));
+      expect(plan.blocked).toMatch(/is not a plain name/);
+    }
+  });
+});

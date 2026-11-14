@@ -15,7 +15,7 @@ The pane is keyboard-first. Four keys get you everywhere:
 
 ## 1. Open it
 
-Type `/discover` and press Enter. The pane opens beside the conversation with the keyboard. The status line shows `MCP 2/4 enabled · 1 to review`: two of four servers enabled, one needs a look.
+Type `/discover` and press Enter. The pane opens beside the conversation with the keyboard. The status line shows `2/4 enabled · 1 to review`: two of four servers enabled, one needs a look.
 
 ![/discover opens the pane](images/tutorial/02-open.png)
 
@@ -23,7 +23,7 @@ Servers are listed with what needs a look first. A `!` server is quarantined, `�
 
 ## 2. A server
 
-The detail shows what you can do with it (Enable or Disable, Check health, Re-index, Uninstall), how it runs, its health and usage, its tools with call counts, and its configuration. Values of env vars, headers and secrets are never shown. `+ Secret` adds a secret; the value is typed into a masked field.
+The detail shows what you can do with it (Enable or Disable, Check health, Re-index, Uninstall), how it runs, its health and usage, its tools with call counts, and its configuration. Values of env vars, headers and secrets are never shown. `+ Secret` takes a new key's name and shows the command that sets it, `npx -y agent-discover@^3.3 secret set <server> <KEY>`: run it in a terminal, which asks for the value without showing it. The pane never takes a secret value: Claude Code panes have no masked input yet: a value typed into a pane is drawn in clear while it is typed, and keys can reach the Claude prompt.
 
 ![A server's detail](images/tutorial/05-detail.png)
 
@@ -41,17 +41,23 @@ When a server's tools change after you approved them (a new description, paramet
 
 ## 4. Find and install a server
 
-The `2` key opens Browse with the focus in the search field. Type what you need and press Enter: it searches the MCP Registry, npm and PyPI. The focus moves to the first result; `Enter` opens its install plan.
+The `2` key opens Browse; press it again to put the focus in the search field. Type what you need and press Enter: it searches the MCP Registry, npm and PyPI. The focus moves to the first result; `Enter` opens its install plan.
 
 ![Browse results](images/tutorial/10-browse.png)
 
-The plan shows exactly what would run (or which endpoint it connects to), the provenance checks, warnings, and what it needs. A required secret has its own masked field, where the focus lands; only dots are drawn. Once nothing is missing, the focus moves to Install and enable.
+The plan shows exactly what would run (or which endpoint it connects to), the provenance checks, warnings, and what it needs. A required secret shows the command that sets it once the server is installed; such a server installs disabled (Install (disabled)) and can be enabled once the secret is set. The focus starts on ‹ Browse and never moves onto Install by itself: installing is your own Tab and Enter.
 
-![The install plan with its secret typed](images/tutorial/12-secret.png)
+![The install plan: the secret's command, and Install (disabled)](images/tutorial/11-plan.png)
 
-Pressing Install is your consent. The server is installed, indexed and enabled, and its detail opens.
+Pressing Install is your consent. The server is installed and indexed, and its detail opens, disabled, with the command for the missing secret.
 
-![After the install](images/tutorial/13-install.png)
+![Installed, waiting for its secret](images/tutorial/12-install.png)
+
+These pictures come from a scratch daemon on another port, so the command carries `--port <n>`; on the default port (3424) it has none.
+
+Run that command in a terminal: it asks for the value without showing it and stores it in the keychain (or the encrypted file). The pane shows the key as stored with its next refresh, and Enable is then yours to press.
+
+![The secret stored, the server enabled](images/tutorial/13-secret.png)
 
 ## 5. Logs and audit
 

@@ -30,11 +30,25 @@ async function getJson(url: string): Promise<unknown> {
     signal: AbortSignal.timeout(TIMEOUT_MS),
     headers: { Accept: 'application/json' },
   });
+  if (res.status === 404) throw new NotPublishedError();
   if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
   return res.json();
 }
 
-function errorCheck(id: ProvenanceCheck['id'], err: unknown): ProvenanceCheck {
+/** The package registry answered 404: no such package (or version) is published. */
+class NotPublishedError extends Error {
+  constructor() {
+    super('404 Not Found');
+  }
+}
+
+/**
+ * A check that could not be made. A package that is not published is no unknown: it fails,
+ * and blocks the plan, since whoever publishes that name later would get their code run.
+ */
+function errorCheck(id: ProvenanceCheck['id'], err: unknown, what: string): ProvenanceCheck {
+  if (err instanceof NotPublishedError)
+    return { id, status: 'fail', detail: `${what} is not published`, missing: true };
   return { id, status: 'error', detail: err instanceof Error ? err.message : String(err) };
 }
 
@@ -83,7 +97,7 @@ async function checkNpm(
         : `${pkg}@${version} has no mcpName (the registry entry does not own this package)`,
     };
   } catch (err) {
-    return errorCheck(id, err);
+    return errorCheck(id, err, `${pkg}@${version ?? 'latest'} on npm`);
   }
 }
 
@@ -109,7 +123,7 @@ async function checkPypi(
           detail: `${pkg} ${version ?? ''} README has no "mcp-name: ${expected}"`,
         };
   } catch (err) {
-    return errorCheck(id, err);
+    return errorCheck(id, err, `${pkg}${version ? ` ${version}` : ''} on PyPI`);
   }
 }
 
@@ -156,7 +170,7 @@ async function checkOci(ref: string, expected?: string): Promise<ProvenanceCheck
     const code = (err as NodeJS.ErrnoException).code;
     return code === 'ENOENT'
       ? { id, status: 'skipped', detail: 'docker is not installed' }
-      : errorCheck(id, err);
+      : errorCheck(id, err, ref);
   }
   try {
     const label = ociLabels(out)[OCI_LABEL];
@@ -170,7 +184,7 @@ async function checkOci(ref: string, expected?: string): Promise<ProvenanceCheck
             : `${ref} has no ${OCI_LABEL} label`,
         };
   } catch (err) {
-    return errorCheck(id, err);
+    return errorCheck(id, err, ref);
   }
 }
 
@@ -199,7 +213,9 @@ export async function checkProvenance(plan: InstallPlan): Promise<InstallPlan> {
   }
   plan.provenance.checks = await Promise.all(checks);
   for (const c of plan.provenance.checks) {
-    if (c.status === 'fail') plan.warnings.push(`provenance check failed: ${c.detail}`);
+    if (c.missing)
+      plan.blocked ??= `${c.detail}: anyone could publish that name later and have it run`;
+    else if (c.status === 'fail') plan.warnings.push(`provenance check failed: ${c.detail}`);
   }
   return plan;
 }

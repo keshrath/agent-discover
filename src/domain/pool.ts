@@ -52,6 +52,10 @@ const HEALTH_TIMEOUT_MS = 5_000;
 const LEGACY_VERDICT_TTL_MS = 7 * 86_400_000;
 const MAX_BACKOFF_MS = 60_000;
 const ELICITATION_TIMEOUT_MS = 2 * 60_000;
+/** The experimental capability under which the MCP endpoint names its daemon's instance. */
+export const SELF_CAPABILITY = 'agent-discover';
+/** How long an error waits for a dead child's last stderr to arrive. */
+const STDERR_WAIT_MS = 500;
 
 /**
  * Probes the era in place: the SDK spawns a disposable sibling process for the
@@ -80,6 +84,8 @@ const closedDuringProbe = (err: unknown) =>
 export type EraVerdict = { era: 'modern' | 'legacy'; discover: unknown; checked_at: string };
 
 export interface PoolDeps {
+  /** This daemon's id, which its own MCP endpoint advertises (SELF_CAPABILITY). */
+  instance: string;
   /** Resolve a registered server name to its config (toConfig). Throws when unknown. */
   resolveConfig(name: string): ServerConfig;
   getEraVerdict(name: string): EraVerdict | null;
@@ -110,6 +116,8 @@ export interface PendingElicitation {
   message: string;
   requestedSchema: Record<string, unknown>;
   createdAt: number;
+  /** When an unanswered question is cancelled (epoch ms). */
+  expiresAt: number;
 }
 
 export type ElicitationAction = 'accept' | 'decline' | 'cancel';
@@ -177,6 +185,8 @@ export class ConnectionPool {
   /** Bumped by disconnect, so an open that started before it is not kept. */
   private readonly generations = new Map<string, number>();
   private readonly failures = new Map<string, { count: number; retryAt: number }>();
+  /** What a stdio child wrote to stderr, for errors that surface after the handshake. */
+  private readonly stderr = new WeakMap<Client, () => Promise<string>>();
   private readonly elicitations = new Map<
     string,
     {
@@ -268,6 +278,18 @@ export class ConnectionPool {
         throw await this.recordFailure(name, config, retryErr);
       }
     }
+    // This daemon itself (its npm package or registry entry installed into it, or its /mcp URL):
+    // its tool list is every enabled server's, so it changes whenever one is enabled, and each
+    // change re-indexes, quarantines and releases it again, without end.
+    const self = client.getServerCapabilities()?.experimental?.[SELF_CAPABILITY] as
+      | { instance?: unknown }
+      | undefined;
+    if (self?.instance === this.deps.instance) {
+      await client.close().catch(() => {});
+      throw new UpstreamError(
+        `"${name}" is this agent-discover daemon itself; it cannot be its own upstream`,
+      );
+    }
     this.failures.delete(name);
     if ((this.generations.get(name) ?? 0) !== generation) {
       // Reconfigured or removed while connecting: start over with the current config.
@@ -331,13 +353,21 @@ export class ConnectionPool {
       },
     );
     this.wireHandlers(client, config.name);
-    const { transport, stderrTail } = this.createTransport(config);
+    const { transport, stderrTail, stderrEnded } = this.createTransport(config);
+    // What a dying child wrote arrives after its exit: wait for it (bounded) before reading.
+    // A connect that adopts a prior verdict sends nothing, so such a child is often only
+    // found by the first request: that error carries the stderr too (withStderr).
+    const stderr = async () => {
+      await Promise.race([stderrEnded, new Promise((r) => setTimeout(r, STDERR_WAIT_MS))]);
+      return stderrTail();
+    };
+    this.stderr.set(client, stderr);
     try {
       await client.connect(transport, { timeout: CONNECT_TIMEOUT_MS, prior });
       return client;
     } catch (err) {
       await client.close().catch(() => {});
-      const tail = stderrTail();
+      const tail = await stderr();
       if (tail) {
         throw new Error(`${err instanceof Error ? err.message : String(err)} — stderr: ${tail}`, {
           cause: err,
@@ -371,6 +401,7 @@ export class ConnectionPool {
   private createTransport(config: ServerConfig): {
     transport: Transport;
     stderrTail: () => string;
+    stderrEnded: Promise<void>;
   } {
     if (config.transport === 'stdio') {
       if (!config.command) throw new Error(`Server "${config.name}" has no command configured`);
@@ -383,10 +414,16 @@ export class ConnectionPool {
         stderr: 'pipe',
       });
       let tail = '';
-      transport.stderr?.on('data', (chunk: Buffer) => {
+      const stream = transport.stderr;
+      stream?.on('data', (chunk: Buffer) => {
         tail = (tail + chunk.toString('utf8')).slice(-2_000);
       });
-      return { transport, stderrTail: () => tail.trim() };
+      const stderrEnded = new Promise<void>((resolve) => {
+        if (!stream) return resolve();
+        stream.once('end', () => resolve());
+        stream.once('close', () => resolve());
+      });
+      return { transport, stderrTail: () => tail.trim(), stderrEnded };
     }
     if (!config.url) throw new Error(`Server "${config.name}" has no url configured`);
     const requestInit =
@@ -398,7 +435,7 @@ export class ConnectionPool {
       config.transport === 'sse'
         ? new SSEClientTransport(url, { requestInit, authProvider })
         : new StreamableHTTPClientTransport(url, { requestInit, authProvider });
-    return { transport, stderrTail: () => '' };
+    return { transport, stderrTail: () => '', stderrEnded: Promise.resolve() };
   }
 
   private wireHandlers(client: Client, serverName: string): void {
@@ -483,7 +520,7 @@ export class ConnectionPool {
       return result;
     } catch (err) {
       const latency = Date.now() - start;
-      const message = err instanceof Error ? err.message : String(err);
+      const message = await this.withStderr(conn?.client, err);
       this.deps.recordCall(name, tool, latency, false);
       this.deps.logs.push(name, tool, message, latency, false);
       throw err instanceof RegistryError ? err : new UpstreamError(message, { cause: err });
@@ -502,21 +539,44 @@ export class ConnectionPool {
     return (await client.listTools(undefined, { cacheMode: 'bypass' })).tools;
   }
 
+  /**
+   * One check, connect included, within HEALTH_TIMEOUT_MS: a server that never answers is
+   * unhealthy with that said, well before a caller (the pane's REST call) gives up on it.
+   * A connect still running goes on in the pool; the next check finds it done.
+   */
   async health(name: string): Promise<HealthResult> {
     const start = Date.now();
+    let client: Client | undefined;
+    let timer: NodeJS.Timeout | undefined;
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new Error(`no answer within ${HEALTH_TIMEOUT_MS / 1000} s`)),
+        HEALTH_TIMEOUT_MS,
+      );
+    });
     try {
-      const client = await this.connect(name);
-      if (client.getProtocolEra() === 'modern')
-        await client.discover({ timeout: HEALTH_TIMEOUT_MS });
-      else await client.ping({ timeout: HEALTH_TIMEOUT_MS });
+      client = await Promise.race([this.connect(name), deadline]);
+      const left = Math.max(1, HEALTH_TIMEOUT_MS - (Date.now() - start));
+      if (client.getProtocolEra() === 'modern') await client.discover({ timeout: left });
+      else await client.ping({ timeout: left });
       return { status: 'healthy', latency_ms: Date.now() - start };
     } catch (err) {
       return {
         status: 'unhealthy',
         latency_ms: Date.now() - start,
-        error: err instanceof Error ? err.message : String(err),
+        error: await this.withStderr(client, err),
       };
+    } finally {
+      clearTimeout(timer);
     }
+  }
+
+  /** The message of a failed request; a closed stdio child's stderr goes with it. */
+  private async withStderr(client: Client | undefined, err: unknown): Promise<string> {
+    const message = err instanceof Error ? err.message : String(err);
+    const closed = causedBy(err, (e) => /Connection closed/.test(e.message));
+    const tail = closed && client ? await this.stderr.get(client)?.() : undefined;
+    return tail ? `${message} — stderr: ${tail}` : message;
   }
 
   info(name: string): Record<string, unknown> | null {
@@ -550,13 +610,15 @@ export class ConnectionPool {
     message: string,
     requestedSchema: Record<string, unknown>,
   ): Promise<ElicitationAnswer> {
-    const id = `elicit-${Date.now().toString(36)}-${(++this.seq).toString(36)}`;
+    const now = Date.now();
+    const id = `elicit-${now.toString(36)}-${(++this.seq).toString(36)}`;
     const request: PendingElicitation = {
       id,
       serverName,
       message,
       requestedSchema,
-      createdAt: Date.now(),
+      createdAt: now,
+      expiresAt: now + ELICITATION_TIMEOUT_MS,
     };
     this.deps.logs.push(serverName, 'elicitation/create', message, 0, true, 'elicitation');
     return new Promise((resolve) => {

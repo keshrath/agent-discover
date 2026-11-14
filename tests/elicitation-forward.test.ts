@@ -6,6 +6,7 @@
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import type { Client, CallToolResult } from '@modelcontextprotocol/client';
+import { answerError } from '../src/transport/rest.js';
 import {
   connectClient,
   installFixture,
@@ -68,11 +69,41 @@ describe.each(['modern', 'legacy'] as const)('%s downstream', (era) => {
 describe('downstream without elicitation', () => {
   it('falls back to the pending queue (answered in the /discover pane)', async () => {
     const c = await client({ era: 'modern', elicitation: false });
+    // Spawn the upstream first, so the queue wait below never times its startup.
+    await d.ctx.lifecycle.pool.connect('up');
     const pending = confirm(c);
     await waitFor(() => d.ctx.lifecycle.pool.listPendingElicitations().length === 1);
     const [q] = d.ctx.lifecycle.pool.listPendingElicitations();
     expect(q).toMatchObject({ serverName: 'up', message: 'Proceed?' });
     d.ctx.lifecycle.pool.respondElicitation(q.id, { action: 'accept', content: { yes: true } });
     expect(JSON.stringify((await pending).content)).toContain('confirmed=true');
+  });
+});
+
+describe('answers from the pane', () => {
+  it('are checked against the question: required, types, allowed values', () => {
+    const schema = {
+      type: 'object',
+      properties: {
+        place: { type: 'string', title: 'Restaurant' },
+        people: { type: 'integer', title: 'People' },
+        time: { type: 'string', enum: ['18:00', '19:30'] },
+        vegan: { type: 'boolean' },
+      },
+      required: ['place', 'people'],
+    };
+    expect(answerError(schema, { place: 'Luigi', people: 4 })).toBeNull();
+    expect(answerError(schema, { place: 'Luigi' })).toBe('People is required');
+    expect(answerError(schema, { place: 'Luigi', people: null })).toBe('People must be a number');
+    expect(answerError(schema, { place: 'Luigi', people: 2.5 })).toBe(
+      'People must be a whole number',
+    );
+    expect(answerError(schema, { place: 'L', people: 2, time: '20:00' })).toMatch(
+      /one of 18:00, 19:30/,
+    );
+    expect(answerError(schema, { place: 'L', people: 2, vegan: 'yes' })).toBe(
+      'vegan must be true or false',
+    );
+    expect(answerError(schema, { place: 'L', people: 2, extra: 1 })).toBe('extra is not asked for');
   });
 });

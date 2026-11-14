@@ -19,8 +19,15 @@
 
 import type { CallToolResult, InputRequiredResult } from '@modelcontextprotocol/client';
 import type { ServerEntry, ServerInput, ServerUpdate } from '../types.js';
-import { NotFoundError, RegistryError } from '../types.js';
-import { ServerStore, toConfig } from './servers.js';
+import { NotFoundError, RegistryError, ValidationError } from '../types.js';
+import { fileURLToPath } from 'node:url';
+import { resolve } from 'node:path';
+import { readPackageMeta } from '../package-meta.js';
+
+/** The command a person runs to set a secret: one form, everywhere it is shown. */
+export const secretCommand = (server: string, key: string) =>
+  `npx -y agent-discover@^3.3 secret set ${server} ${key}`;
+import { ENV_NAME, ServerStore, isSecretKey, toConfig } from './servers.js';
 import type { ToolIndex, IndexDiff } from './tool-index.js';
 import type { SecretsService } from './secrets.js';
 import type { AuditEvent } from './trust/audit.js';
@@ -80,6 +87,10 @@ export interface ServerStatus {
 }
 
 export interface LifecycleDeps {
+  /** This daemon's id (AppContext.instance). */
+  instance: string;
+  /** The port this daemon serves on: a loopback URL on it is this daemon's own /mcp. */
+  port: number;
   servers: ServerStore;
   index: ToolIndex;
   secrets: SecretsService;
@@ -107,6 +118,7 @@ export class ServerLifecycle {
     this.index = deps.index;
     this.hooks = deps.hooks ?? {};
     this.pool = new ConnectionPool({
+      instance: deps.instance,
       resolveConfig: (name) => this.resolveConfig(name),
       getEraVerdict: (name) => this.servers.getEraVerdict(name),
       setEraVerdict: (name, era, discover) => this.servers.setEraVerdict(name, era, discover),
@@ -154,6 +166,62 @@ export class ServerLifecycle {
     return this.servers.get(name);
   }
 
+  /**
+   * Declared env vars and headers left empty with no stored secret to fill them (header names
+   * match secrets case-insensitively, env names exactly): what the server cannot start without.
+   */
+  missingSecrets(server: ServerEntry): string[] {
+    const stored = this.deps.secrets.list(server).map((x) => x.key);
+    const lower = new Set(stored.map((k) => k.toLowerCase()));
+    return [
+      ...Object.keys(server.env).filter((k) => server.env[k] === '' && !stored.includes(k)),
+      ...Object.keys(server.headers).filter(
+        (h) => server.headers[h] === '' && !lower.has(h.toLowerCase()),
+      ),
+    ];
+  }
+
+  /**
+   * Refuses this daemon as an upstream before anything is stored, whatever the path (REST,
+   * install_server, the setup file, a plan): its package run by any command, its own entry
+   * script, or a loopback URL on its port. Connected, it would list every enabled server's
+   * tools, so each change re-indexes and quarantines it again, without end.
+   */
+  private refuseSelf(name: string, input: Partial<ServerInput>): void {
+    const pkg = readPackageMeta().name;
+    const entry = resolve(fileURLToPath(new URL('../index.js', import.meta.url)));
+    const isPackage = (a: string) => a.replace(/(?<=.)@[^@/]*$/, '') === pkg;
+    // Wrappers count too: `npx -y npm:agent-discover`, `powershell -c "npx -y agent-discover"`.
+    const words = [input.command ?? '', ...(input.args ?? [])]
+      .flatMap((w) => w.split(/\s+/))
+      .map((w) => w.replace(/^["']|["']$/g, '').replace(/^npm:/, ''));
+    const isSelfCommand =
+      words.some((w) => isPackage(w) || /^agent-discover(\.cmd|\.exe)?$/i.test(w)) ||
+      words.some((w) => {
+        try {
+          return resolve(w) === entry;
+        } catch {
+          return false;
+        }
+      });
+    let isSelfUrl = false;
+    if (input.url) {
+      try {
+        const u = new URL(input.url);
+        const host = u.hostname.replace(/^\[|\]$/g, '');
+        const port = Number(u.port || (u.protocol === 'https:' ? 443 : 80));
+        isSelfUrl =
+          ['127.0.0.1', 'localhost', '::1', '0.0.0.0'].includes(host) && port === this.deps.port;
+      } catch {
+        // not a URL: the store's own validation says so
+      }
+    }
+    if (isSelfCommand || isSelfUrl)
+      throw new ValidationError(
+        `"${name}" is this agent-discover daemon itself; it cannot be its own upstream`,
+      );
+  }
+
   // ---------------------------------------------------------------------------
   // install → index → enable / disable → uninstall
   // ---------------------------------------------------------------------------
@@ -167,6 +235,7 @@ export class ServerLifecycle {
     input: ServerInput,
     opts: { enable?: boolean; secrets?: Record<string, string> } = {},
   ): Promise<{ server: ServerEntry; diff?: IndexDiff; index_error?: string }> {
+    this.refuseSelf(input.name, input);
     await this.hooks.beforeInstall?.(input);
     let server = this.servers.create(input);
     for (const [key, value] of Object.entries(opts.secrets ?? {})) {
@@ -191,7 +260,9 @@ export class ServerLifecycle {
     } catch (err) {
       indexError = err instanceof Error ? err.message : String(err);
     }
-    if (opts.enable && !indexError) await this.enable(server.name);
+    // A server whose secrets are not set yet stays off: enabling it waits for them.
+    if (opts.enable && !indexError && this.missingSecrets(server).length === 0)
+      await this.enable(server.name);
     server = this.servers.require(server.name);
     return { server, diff, ...(indexError ? { index_error: indexError } : {}) };
   }
@@ -222,7 +293,25 @@ export class ServerLifecycle {
   async enable(name: string): Promise<ServerEntry> {
     const server = this.servers.require(name);
     if (server.quarantined) throw this.quarantineError(server);
-    if (!server.indexed_at) await this.reindex(name);
+    const missing = this.missingSecrets(server);
+    if (missing.length)
+      throw new ValidationError(
+        `${missing.join(', ')} not set; run: ${secretCommand(name, missing[0])}`,
+      );
+    if (!server.indexed_at) {
+      try {
+        await this.reindex(name);
+      } catch (err) {
+        // Audited as it happened: the caller may have stopped waiting for the answer.
+        this.record({
+          action: 'enable',
+          server: name,
+          is_error: true,
+          detail: { error: err instanceof Error ? err.message : String(err) },
+        });
+        throw err;
+      }
+    }
     if (!server.enabled) {
       this.servers.setEnabled(server.id, true);
       this.record({ action: 'enable', server: name });
@@ -243,6 +332,7 @@ export class ServerLifecycle {
 
   async update(name: string, updates: ServerUpdate): Promise<ServerEntry> {
     const before = this.servers.require(name);
+    this.refuseSelf(name, { ...before, ...updates } as Partial<ServerInput>);
     const server = this.servers.update(name, updates);
     await this.pool.disconnect(name);
     this.changed(before.enabled && before.description !== server.description);
@@ -259,15 +349,77 @@ export class ServerLifecycle {
     this.changed(server.enabled);
   }
 
-  async setSecret(name: string, key: string, value: string): Promise<void> {
-    const server = this.servers.require(name);
+  /**
+   * The name a secret is filed under. An env var's case counts; a header's does not (HTTP
+   * ignores it), so a header secret takes the spelling the server declares, else the one
+   * stored already: `x-api-key` and `X-API-KEY` are the same secret.
+   */
+  private secretKey(server: ServerEntry, key: string): string {
+    if (server.transport === 'stdio') return key;
+    const same = (k: string) => k.toLowerCase() === key.toLowerCase();
+    return (
+      Object.keys(server.headers).find(same) ??
+      this.deps.secrets
+        .list(server)
+        .map((s) => s.key)
+        .find(same) ??
+      key
+    );
+  }
+
+  /**
+   * Stores a secret. Only a key the server declares (an env var or header in its config) unless
+   * `isNew`: a typo would otherwise be stored, reported done, and never reach the server. A new
+   * key of a remote server is declared as a header, else it would never be sent; one of a stdio
+   * server is an env var, so it must be an env var's name.
+   */
+  async setSecret(name: string, given: string, value: string, isNew = false): Promise<void> {
+    let server = this.servers.require(name);
+    if (!isSecretKey(given))
+      throw new ValidationError(`"${given}" is not a plain key name (letters, digits, - _ .)`);
+    const key = this.secretKey(server, given);
+    const isDeclared = key in server.env || key in server.headers;
+    if (!isDeclared && !isNew)
+      throw new ValidationError(
+        `${name} declares no ${key}; to add it anyway: ${secretCommand(name, key)} --new`,
+      );
+    if (server.transport === 'stdio' && !ENV_NAME.test(key))
+      throw new ValidationError(
+        `"${key}" is no env var name (letters, digits, _, not starting with a digit): ${name} runs as a process and gets its secrets as env vars`,
+      );
+    if (!isDeclared && server.transport !== 'stdio')
+      server = await this.update(name, { headers: { ...server.headers, [key]: '' } });
     if (!this.deps.secrets.set(server, key, value)) return;
     this.record({ action: 'secret-set', server: name, detail: { key } });
     await this.pool.disconnect(name); // next use reconnects with the new secret
   }
 
-  async deleteSecret(name: string, key: string): Promise<void> {
+  /**
+   * Moves a value written in the config (env or header) into the secret store: the config then
+   * keeps only the name. The value never leaves the daemon.
+   */
+  async storeConfigValueAsSecret(name: string, given: string): Promise<void> {
     const server = this.servers.require(name);
+    const key = this.secretKey(server, given);
+    const isEnv = key in server.env;
+    if (!isEnv && !(key in server.headers))
+      throw new ValidationError(`${name} declares no ${given}`);
+    const value = isEnv ? server.env[key] : server.headers[key];
+    if (!value) throw new ValidationError(`${key} of ${name} has no value in its config`);
+    await this.setSecret(name, key, value);
+    await this.update(
+      name,
+      isEnv ? { env: { ...server.env, [key]: '' } } : { headers: { ...server.headers, [key]: '' } },
+    );
+    // The value was in the config row: no copy may survive in free pages or the WAL.
+    this.servers.scrub();
+  }
+
+  async deleteSecret(name: string, given: string): Promise<void> {
+    const server = this.servers.require(name);
+    const key = this.secretKey(server, given);
+    if (!this.deps.secrets.list(server).some((s) => s.key === key))
+      throw new NotFoundError(`Secret ${given} of`, name);
     this.deps.secrets.delete(server, key);
     this.record({ action: 'secret-delete', server: name, detail: { key } });
     await this.pool.disconnect(name);

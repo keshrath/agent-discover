@@ -101,10 +101,11 @@ Server objects carry the stored row (`name, description, source, transport, comm
 - `PUT /api/servers/:id` → update (drops the live connection)
 - `DELETE /api/servers/:id`
 - `POST /api/servers/:id/enable` · `POST /api/servers/:id/disable`
+- `POST /api/servers/:id/keep-disabled` → disables a quarantined server the person reviewed and declined, and audits it as `deny` (`detail.kind: "approve"`).
 - `POST /api/servers/:id/index` → re-index; returns `{added, changed, removed, unchanged, embedded}`
 - `POST /api/servers/:id/health` → `{status, latency_ms, error?}` (real ping / `server/discover`)
 - `POST /api/servers/:id/reset-errors`
-- `GET|PUT|DELETE /api/servers/:id/secrets[/:key]` (PUT body `{value}`; changes drop the live connection). Values live in the OS keychain (or an encrypted file), never in SQLite; `GET` always returns `masked_value: "********"`.
+- `GET|PUT|DELETE /api/servers/:id/secrets[/:key]` (PUT body `{value}`, `?new=1` for a key the server does not declare, else 400; changes drop the live connection; DELETE of a key that is not stored is 404). `POST /api/servers/:id/secrets/:key/from-config` moves a value written in the server's env or headers into the store (the config keeps the name). `POST .../enable` fails with 400 while `missing_secrets` is not empty; an install with secrets missing stays disabled. The CLI `agent-discover secret set|delete <server> <KEY>` uses these routes. Values live in the OS keychain (or an encrypted file), never in SQLite; `GET` always returns `masked_value: "********"`.
 - `GET /api/servers/:id/trust` → `{name, quarantined, drift?: {changed: [{tool, description?, input_schema?, annotations?}], added, removed}, flagged_tools: [{tool, flags}], hashes, digest}`
 - `POST /api/servers/:id/approve` `{hashes}` → re-pins the current tools and lifts the quarantine. `hashes` must be the `hashes` of the reviewed `trust` report; 409 if the tool set changed since (review again).
 - `GET /api/audit?limit=&before=&server=&action=&tool=` → `{entries: [{id, ts, action, server?, tool?, duration_ms?, is_error?, detail?}], total}`, newest first; page backwards with `before=<last id>`. Actions: `install approve deny enable disable uninstall quarantine release flag secret-set secret-delete shutdown call_tool sampling`.
@@ -131,9 +132,9 @@ Remote servers without their own `Authorization` header authenticate with OAuth 
 
 ### Logs and upstream questions
 
-- `GET /api/logs?limit=&offset=` → `{entries: [{id, timestamp, server, tool, response, latency_ms, success, kind}], total}`, newest first; no call arguments or successful output (`response` is a failed call's error text, an elicitation's message or a notification's payload) (in memory, `AGENT_DISCOVER_LOG_RETENTION_DAYS`, at most 500).
-- `GET /api/elicitations` → `{entries: [{id, serverName, message, requestedSchema, createdAt}]}`: upstream questions no client could answer.
-- `POST /api/elicitations/:id/respond` `{action: "accept"|"decline"|"cancel", content?}`.
+- `GET /api/logs?limit=&offset=&kind=` → `{entries: [{id, timestamp, server, tool, response, latency_ms, success, kind}], total}`, newest first, only entries of `kind` (`call`, `elicitation`, `notification`, ...) when given; no call arguments or successful output (`response` is a failed call's error text, an elicitation's message or a notification's payload) (in memory, `AGENT_DISCOVER_LOG_RETENTION_DAYS`, at most 500).
+- `GET /api/elicitations` → `{entries: [{id, serverName, message, requestedSchema, createdAt, expiresAt}]}`: upstream questions no client could answer; an unanswered one is cancelled at `expiresAt` (epoch ms, 2 minutes after `createdAt`).
+- `POST /api/elicitations/:id/respond` `{action: "accept"|"decline"|"cancel", content?}`. An `accept` is checked against the question's `requestedSchema` (required fields, types, allowed values): 400 with the reason when it does not answer it.
 
 ## Setup file
 

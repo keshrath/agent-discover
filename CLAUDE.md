@@ -8,7 +8,8 @@ Layered, explicit dependency injection (no global state). `src/context.ts` is th
 
 ```
 src/
-  index.ts      CLI entry: `agent-discover` = stdio shim, `agent-discover daemon` = the daemon
+  index.ts      CLI entry: `agent-discover` = stdio shim, `agent-discover daemon` = the daemon,
+                `agent-discover secret set|delete` = a secret typed without echo (secret-cli.ts)
   daemon.ts     the single process: node:http on 127.0.0.1:3424 (REST for the pane, /mcp), idle exit
   shim.ts       stdio <-> /mcp bridge; ensures the daemon (health probe, lockfile + log in the data dir, detached spawn)
   config.ts     env var config (port, mode, idle, caps, registry URL, ...)
@@ -46,7 +47,7 @@ Tool pinning with quarantine and re-approval (`pins.ts`), description hygiene (`
 
 There is no web dashboard (removed in 3.0, with the WebSocket and agent-desk support). Three surfaces:
 
-- **Claude Code pane** (`plugin/hooks/register.tsx` + `view.tsx`, Claude Code 2.1.289+ function hooks): `/discover` opens it; tabs Servers (detail per server: quarantine diff + Approve, actions, health checked on open, usage, OAuth sign-in only once a server asked for it, tools + schemas, config keys with their value source and a masked secrets editor), Browse (search, install plan, POST /api/install), Logs, Audit; pending upstream questions on top. REST only, mutations with `X-Agent-Discover-Token` (`GET /api/token`, no Origin). View state in `$.state` (contract `plugin/types/index.d.ts`); typed secret values never enter state (masked fields draw bullets; `masked` holds lengths only). Opened as a plain sidebar (no `closeOnEscape`), and `/discover` reports `isPlaced: false` with the reason. Every function that takes `$` must be a top-level declaration (`claude plugin validate` enforces it). Tests: `plugin/tests/*.test.ts` under `claude plugin test plugin`; the real CLI: `npm run e2e:claude` (`tests/e2e-claude/`, node-pty + xterm, scratch daemon and plugin copy, screenshots in `~/.claude/tmp/pane-shots/`, see CONTRIBUTING.md). Type-check with a tsconfig outside the folder (never `tsc -p plugin`, it emits .js into plugin/).
+- **Claude Code pane** (`plugin/hooks/register.tsx` + `view.tsx`, Claude Code 2.1.289+ function hooks): `/discover` opens it; tabs Servers (detail per server: quarantine diff + Approve, actions, health checked on open, usage, OAuth sign-in only once a server asked for it, tools + schemas, config keys with their value source; a secret is set with the CLI `agent-discover secret set <server> <KEY>` (`src/secret-cli.ts`), whose command the pane shows: panes have no masked input), Browse (search, install plan, POST /api/install), Logs, Audit; pending upstream questions on top. REST only, mutations with `X-Agent-Discover-Token` (`GET /api/token`, no Origin). View state in `$.state` (contract `plugin/types/index.d.ts`); the pane takes no secret values at all. Opened as a plain sidebar (no `closeOnEscape`), and `/discover` reports `isPlaced: false` with the reason. Every function that takes `$` must be a top-level declaration (`claude plugin validate` enforces it). Tests: `plugin/tests/*.test.ts` under `claude plugin test plugin`; the real CLI: `npm run e2e:claude` (`tests/e2e-claude/`, node-pty + xterm, scratch daemon and plugin copy, screenshots in `~/.claude/tmp/pane-shots/`, see CONTRIBUTING.md). Type-check with a tsconfig outside the folder (never `tsc -p plugin`, it emits .js into plugin/).
 - **MCP Apps widget** (`src/widgets/`): Claude Desktop, claude.ai, VS Code.
 - **Markdown text** of every meta tool result (`src/widgets/text.ts`) for every other host (OpenCode, Cursor, Codex). Fallbacks that need a person point at `/discover` or `AGENT_DISCOVER_ALLOW_UNCONFIRMED_INSTALL=1`, never at a URL.
 
@@ -65,11 +66,11 @@ There is no web dashboard (removed in 3.0, with the WebSocket and agent-desk sup
 
 ```
 npm run build              # tsc + build the widget
-npm test                   # vitest (27 files, 217 tests; +9 e2e skipped unless AGENT_DISCOVER_E2E=1, +16 unless AGENT_DISCOVER_E2E_CLAUDE=1)
+npm test                   # vitest (28 files, 240 tests; +9 e2e skipped unless AGENT_DISCOVER_E2E=1, +27 unless AGENT_DISCOVER_E2E_CLAUDE=1)
 npm run check              # typecheck + lint + format + test
 npm run bench:retrieval    # offline ranker bench; CI runs it with --check
-npm run plugin:check       # claude plugin validate + test (needs the claude CLI; 9 pane tests)
-npm run e2e:claude         # the pane in the real Claude Code CLI (16 tests, ~3 min, screenshots; drive.ts to steer one by hand)
+npm run plugin:check       # claude plugin validate + test (needs the claude CLI; 38 pane tests)
+npm run e2e:claude         # the pane in the real Claude Code CLI (27 tests, ~10 min, screenshots; drive.ts to steer one by hand, with api and ask ops)
 npm run widgets:shots      # widget screenshots against real tool results
 ```
 
@@ -83,7 +84,7 @@ Full reference: `docs/API.md`.
 ## DB
 
 - SQLite `agent-discover.db` in the data dir: `AGENT_DISCOVER_DATA_DIR`, else `%LOCALAPPDATA%\agent-discover` (Windows), `~/Library/Application Support/agent-discover` (macOS), `$XDG_DATA_HOME/agent-discover` or `~/.local/share/agent-discover` (Linux). `AGENT_DISCOVER_DB` overrides the file. A 1.x `~/.claude/agent-discover.db` (+ `-wal`/`-shm`, `agent-discover-secrets.json`/`.key`) is moved there once on first start (default dir only); startup fails while another process holds the old DB open.
-- Schema version: **11** (migrations in `src/storage/database.ts`, applied in version order; add a new one, never edit an old one).
+- Schema version: **12** (migrations in `src/storage/database.ts`, applied in version order; add a new one, never edit an old one).
 - Tables: `servers`, `server_tools` (+ `server_tools_fts`), `servers_fts`, `server_secrets` (key names and backend only), `server_metrics`, `server_pins`, `audit_log`, `registry_servers` (+ `registry_servers_fts`), `_meta`.
 
 ## Search

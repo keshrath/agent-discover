@@ -5,6 +5,56 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.3.0] - 2026-11-13
+
+The plugin is brought up to Claude Code 2.1.323's mod API, and the /discover pane gets a UX pass from a review in the real CLI.
+
+### Added
+
+- **Questions you can answer properly**: what you type in a question's field counts as you type it (Tab to Accept keeps it) and stays drawn; Accept waits until the required fields are set and says which; the box shows the time left before the server's question expires. The status entry and the band name who is asking, a new question is noticed within 5 seconds while the pane is closed, and the band's **Answer** opens the pane with the keyboard on the question's first field.
+- **Keep disabled stops the reminders**: a quarantined server you keep disabled is no longer counted "to review" (status entry, band, toasts) until its tools change again.
+- **Unhealthy servers say why**: a server whose process dies on start shows what it wrote to stderr (stack frames left out), whether the failure surfaced at the connect or at the first request.
+- **This daemon refuses itself as an upstream**: installing agent-discover into itself (its registry entry, npm package or `/mcp` URL) is refused with a clear message, instead of a quarantine and release cycle that never ends.
+- **Progress in the pane**: an action in flight and a view still loading draw a `Progress` element instead of `Loading…` text.
+- **Plugin icon** and a `documentationUrl` (the user manual) in `plugin.json` for the plugin directory listing.
+- **`agent-discover secret set <server> <KEY>`**: sets a server's secret from a terminal. It asks for the value without echo (Backspace edits, Ctrl+C stores nothing), or reads it with `--stdin`; `--from-config` moves a value written in the server's config into the store; `secret delete` removes one. It goes through the daemon (started when down, on `AGENT_DISCOVER_PORT`) and prints only the outcome. A key the server does not declare is refused (a typo would be stored and never reach the server) unless `--new`; deleting a secret that is not there says so and exits 1; an unknown command (`secrets set`) prints the usage and exits 2 instead of starting the stdio shim. Every command shown says `agent-discover@^3.3`: an older 3.x has no `secret` command. Also `POST /api/servers/:id/secrets/:key/from-config`, which also overwrites the freed pages and truncates the WAL, so the moved value leaves no copy in SQLite.
+
+### Fixed
+
+- The mod's tests type-check on Claude Code 2.1.323, where an `http.fetch` body may be binary (`{ base64 }`).
+- **Accepting an install or an approval from an MCP client no longer counts as a decline.** The consent form had a required `confirm` boolean with no default; a client that sends untouched fields unset failed validation on a plain Accept and the install was recorded as declined. Accept is now the consent: the field starts set and only an explicit `false` declines. The pane likewise starts every question field at its schema default.
+- **A package that is not published blocks its install plan** instead of showing an unknown check: anyone could publish that name later and have it run.
+- **Enter twice on a server row never presses Enable, Disable or Approve unseen**: a detail opens loading (never with what it showed last time), the ring waits on Refresh, and a press on a control that consents or destroys within 0.4 s of the view changing is taken and said ("that press came as the view changed").
+- **Typing is never cut, reordered or sent to the prompt**: text fields keep what is typed into them (the pane no longer draws each key back), and while you type a change of the view (a question arriving, a server approved elsewhere) waits, said in the status entry, and is drawn when you stop, leave the field or send it. The ring is never parked on Refresh while it is in a field. When the open server is quarantined meanwhile, the detail changes at once, the ring moves to a safe control, and what you typed is kept in its field.
+- **One action at a time**: while an action runs, the other action buttons say so instead of starting a second one. An action the pane stops waiting for after 28 s says it is still running in the daemon, instead of a failure with a made-up health; an enable then tells its result when the daemon audits it, and a failed enable is audited.
+- **Enter opened the server below the one under the ring** when Tab was pressed while `/discover` was still loading: the late landing moved the ring after the person did. A Tab, or a later press, now wins over a landing still on its way.
+- **A Tab during a running action no longer leaves the ring on Enable** when the controls changed meanwhile (a question answered elsewhere): the ring is parked and landed again by key whenever it is not parked already, busy or not.
+- **A health check answers within 5 s**, connect included, so a server that never answers is unhealthy with its reason instead of the pane's request giving up.
+- **A number field in a question says when it holds text**, in place, and Accept waits until it is a number.
+- **ctrl+x tab shows the ring** on the view's landing (or where it was) instead of on nothing.
+- **A search refused by npm or PyPI names the host and status** instead of dumping the request URL.
+- **Logs lists calls only** (a question's arrival is no call; `GET /api/logs?kind=`), and a failed call in Audit is marked `✗ failed`.
+- **Control characters never blank the pane**: Claude Code refuses a whole pane when one drawn text holds an escape sequence, so a server, tool, registry or package description could make the pane (and a quarantine review) unusable. Every daemon answer is cleaned as it enters the pane: sequences are dropped whole, other control characters are drawn as `␛`, `␍` or `�`, and the quarantine diff shows escapes visibly. `cleanText` strips whole sequences the same way.
+- **A press on a button the pane just redrew is never lost**: a tab, row, fold, back or Refresh press is carried out by its key; any other says "press it again".
+- **The model is told the same enabled count as the status entry**: quarantined servers are no longer counted as enabled.
+- **The hidden secret prompt** consumes arrow keys and other escape sequences whole instead of storing their leftovers, Ctrl+U clears the line, and a multi-line paste is refused rather than cut to its first line.
+
+### Changed
+
+- **The /discover pane no longer takes secret values.** Claude Code panes have no masked input yet: a value typed into a pane is drawn in clear while it is typed (for up to seconds per key), and when the field loses the keyboard the keys reach the Claude prompt. The pane now lists each config key with where its value comes from, Delete for a secret, Store as secret for a value written in the config, and for a missing secret, Replace or a new key the command that sets it (`npx -y agent-discover@^3.3 secret set <server> <KEY>`). An install plan with a required secret shows that command and installs the server disabled; enabling a server is refused while a declared secret is missing (`enable_server`, REST and the pane alike), and the key shows as stored with the next refresh.
+- **Env var and header names are plain words** (`A-Z a-z 0-9 _`, and `- .` in headers): a name holding what a shell reads (`$`, backquotes, `;`, `|`, `&`, quotes) is refused when a server is added or changed, and blocks a registry install plan before consent, since the secret command shown with it is copied into a shell.
+- **A change while you type waits for the pause, urgent or not**: when the open server is quarantined or uninstalled elsewhere mid-typing, the keys keep going into the field (a key typed outside one would reach the Claude prompt), and the change is drawn once typing pauses, saying whether what you typed was kept.
+- **This daemon is refused as an upstream wherever a server is added or changed** (REST, `install_server`, the setup file, a plan): its package run by any command (`npx -y agent-discover@^3`, `npm:agent-discover`, inside `powershell -c "…"`), its own entry script, or a loopback URL on its port; nothing is stored.
+- **`secret` takes `--port <n>`**, and every command the pane shows or copies carries it when the daemon is not on 3424 (no shell-specific env syntax); `--help` and `--version` work, a refused argument says why, header secrets match in any case, and a stdio server's key must be a valid env var name.
+- **The ring never lands on, or is shifted onto, a control that consents or destroys** (Approve, Install, Enable/Disable, Uninstall, Delete, Accept): only the person's own Tab or arrow reaches them. Every drawing that changes the controls (a poll, a detail reloaded, a question, an action's result) parks the ring, lands it back by key when that control is still there and safe, else on a safe one, and says what changed ("! X was quarantined while open"). A server opens on Check health (on the way back when quarantined), and "Keep disabled" is audited as the declined approval it is.
+- **The ring lands on the safe choice**: an Uninstall or a Delete of a secret asks first with the ring on **Keep it**; an install plan lands on ‹ Browse, so Enter twice installs nothing; saving a secret lands on its Replace, never on its Delete.
+- **The ring stays put**: while you hold the pane's keys the server list keeps its order (new servers go to the end), so a poll never moves another server under the ring; a question appearing or going above the view leaves the ring on the control it was on; after answering, uninstalling, Keep disabled or a server removed elsewhere it lands on the list instead of on nothing.
+- **Hotkeys are not offered while typing**: with the ring in a field the tab bar drops its `1:` to `4:` and the line under it says keys type into the field.
+- **Failures are toasted** as well as shown in the status line, which a long view can scroll out of sight; a detail whose server was uninstalled elsewhere goes back to the list and says so.
+- **The daemon-down view** shows `npx -y agent-discover@^3 daemon` (what a plugin user can run), Retry says when nothing answers yet, and the status entry reads "offline" instead of vanishing.
+- **Layout**: Browse rows are the name alone on line 1 (cut to the pane), then version, source and description; long command paths wrap between folders; a tool unfolds to its parameters instead of raw JSON; the pane uses its full width; diff lines keep their `-`/`+` mark when they wrap; a server row leads with why it needs a look, so a narrow pane keeps it; a plan that cannot be installed is titled so.
+- **Wording**: `disabled` instead of `installed`; "stored as a secret" whatever the secret backend; "Connects to" for remote servers; provenance checks in words; a plan's requirement is said once; an empty filtered audit says "No entries match the filter."; a toast names its server once.
+
 ## [3.2.0] - 2026-10-08
 
 The Claude Code plugin is now skills plus one mod: no command hooks or scripts are left. This release also fixes a set of security and correctness findings from a full review.

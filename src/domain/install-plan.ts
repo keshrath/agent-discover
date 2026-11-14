@@ -13,7 +13,9 @@
 // exactly (`pkg@1.2.3`, `pkg==1.2.3`, `image:tag`/`@sha256:`).
 // =============================================================================
 
+import { readPackageMeta } from '../package-meta.js';
 import type { ServerInput, ServerTransport } from '../types.js';
+import { unsafeNames } from './servers.js';
 
 export type RegistryStatus = 'active' | 'deprecated' | 'deleted';
 export type InstallSource = 'registry' | 'npm' | 'pypi';
@@ -108,6 +110,8 @@ export interface ProvenanceCheck {
   id: 'registry_namespace' | 'npm_mcp_name' | 'pypi_mcp_name' | 'oci_label';
   status: CheckStatus;
   detail: string;
+  /** The package registry has no such package or version: the plan is blocked. */
+  missing?: true;
 }
 
 export interface Provenance {
@@ -543,11 +547,18 @@ export function buildInstallPlan(candidate: InstallCandidate, opts: PlanOptions 
 
   const warnings = [...built.warnings];
   let blocked = built.blocked;
+  // This daemon itself, by its registry entry or its package: refused here, before consent and
+  // before anything is spawned (a newer shim would even shut this daemon down to take over).
+  const self = readPackageMeta();
+  if (server.name === self.mcpName || pkg?.identifier === self.name)
+    blocked ??= `"${server.name}" is agent-discover itself: it cannot be its own upstream`;
   if (registry?.status === 'deleted') {
     blocked = `"${server.name}" was removed from the MCP Registry (deleted entries are takedowns, e.g. malware or spam)`;
   } else if (registry?.status === 'deprecated') {
     warnings.push(`"${server.name}" is deprecated in the MCP Registry`);
   }
+  // Names a person would copy into a shell (the secret command): refused before consent.
+  blocked ??= unsafeNames(built.env, built.url ? built.headers : {}) ?? undefined;
   if (pkg && !built.pinned && !blocked) warnings.push('the package version is not pinned');
   for (const r of built.requirements) {
     if (r.required && !r.present) warnings.push(`requires ${r.kind} ${r.key}`);

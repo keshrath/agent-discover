@@ -169,7 +169,8 @@ function tokens(query: string): string[] {
 async function getJson(url: string): Promise<unknown> {
   const res = await fetch(url, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
   if (res.status === 404) return null;
-  if (!res.ok) throw new Error(`${res.status} ${res.statusText} for ${url}`);
+  // The host and status, not the URL: it carries the whole query, which can be long.
+  if (!res.ok) throw new Error(`${new URL(url).host} answered ${res.status} ${res.statusText}`);
   return res.json();
 }
 

@@ -22,6 +22,7 @@ import {
   ValidationError,
 } from '../types.js';
 import type { ElicitationContent } from '../domain/pool.js';
+import type { LogKind } from '../domain/log.js';
 import { maskEnv, restoreMaskedEnv } from '../domain/secrets.js';
 import type { PlanRequest } from '../domain/marketplace.js';
 import { version } from '../version.js';
@@ -93,23 +94,15 @@ export function createRestHandler(
   const pool = lifecycle.pool;
 
   // Env and header values are masked on the way out; a masked value sent back unchanged keeps the original.
-  // `missing_secrets`: declared env vars and headers left empty with no secret to fill them
-  // (toConfig drops those; header names match secrets case-insensitively, env names exactly).
-  const view = (s: ServerEntry) => {
-    const stored = ctx.secrets.list(s).map((x) => x.key);
-    const lower = new Set(stored.map((k) => k.toLowerCase()));
-    return {
-      ...s,
-      env: maskEnv(s.env),
-      headers: maskEnv(s.headers),
-      connected: pool.isConnected(s.name),
-      tool_count: index.count(s.id),
-      missing_secrets: [
-        ...Object.keys(s.env).filter((k) => s.env[k] === '' && !stored.includes(k)),
-        ...Object.keys(s.headers).filter((h) => s.headers[h] === '' && !lower.has(h.toLowerCase())),
-      ],
-    };
-  };
+  // `missing_secrets`: declared env vars and headers left empty with no secret to fill them.
+  const view = (s: ServerEntry) => ({
+    ...s,
+    env: maskEnv(s.env),
+    headers: maskEnv(s.headers),
+    connected: pool.isConnected(s.name),
+    tool_count: index.count(s.id),
+    missing_secrets: lifecycle.missingSecrets(s),
+  });
   const byId = (id: string): ServerEntry => {
     const server = servers.getById(parseInt(id, 10));
     if (!server) throw new NotFoundError('Server', id);
@@ -206,6 +199,19 @@ export function createRestHandler(
     json(res, view(await lifecycle.disable(byId(p.id).name)));
   });
 
+  // The person reviewed a quarantine's changes and declined them: disabled, and the decision
+  // is audited as one (a plain disable says nothing about the review).
+  route('POST', '/api/servers/:id/keep-disabled', async (_req, res, p) => {
+    const name = byId(p.id).name;
+    const server = await lifecycle.disable(name);
+    try {
+      ctx.trust.record({ action: 'deny', server: name, detail: { kind: 'approve', via: 'pane' } });
+    } catch (err) {
+      process.stderr.write(`[agent-discover] audit write failed: ${String(err)}\n`);
+    }
+    json(res, view(server));
+  });
+
   // -- trust: drift review + re-approval, audit log -------------------------
 
   route('GET', '/api/servers/:id/trust', (_req, res, p) => {
@@ -260,7 +266,13 @@ export function createRestHandler(
     const server = byId(p.id);
     const value = str((await body(req)).value);
     if (!value) throw new ValidationError('value is required');
-    await lifecycle.setSecret(server.name, p.key, value);
+    await lifecycle.setSecret(server.name, p.key, value, query(req).get('new') === '1');
+    json(res, { status: 'set', key: p.key });
+  });
+
+  // A value written in the config, moved into the secret store: never sent, never shown.
+  route('POST', '/api/servers/:id/secrets/:key/from-config', async (_req, res, p) => {
+    await lifecycle.storeConfigValueAsSecret(byId(p.id).name, p.key);
     json(res, { status: 'set', key: p.key });
   });
 
@@ -377,7 +389,8 @@ export function createRestHandler(
     const q = query(req);
     const limit = Math.min(parseInt(q.get('limit') ?? '100', 10) || 100, 500);
     const offset = Math.max(parseInt(q.get('offset') ?? '0', 10) || 0, 0);
-    json(res, { entries: ctx.logs.list(limit, offset), total: ctx.logs.count() });
+    const kind = (q.get('kind') || undefined) as LogKind | undefined;
+    json(res, { entries: ctx.logs.list(limit, offset, kind), total: ctx.logs.count(kind) });
   });
   // -- elicitation (upstream servers asking the person, answered in the pane) --
 
@@ -393,6 +406,10 @@ export function createRestHandler(
     }
     const content =
       b.content && typeof b.content === 'object' ? (b.content as ElicitationContent) : undefined;
+    const pending = pool.listPendingElicitations().find((e) => e.id === p.id);
+    const wrong =
+      action === 'accept' && pending ? answerError(pending.requestedSchema, content ?? {}) : null;
+    if (wrong) throw new ValidationError(wrong);
     if (!pool.respondElicitation(p.id, { action, content })) {
       throw new NotFoundError('Elicitation', p.id);
     }
@@ -417,4 +434,34 @@ export function createRestHandler(
     }
     if (!(await router.handle(req, res))) json(res, { error: 'Not found' }, 404);
   };
+}
+
+/** Why `content` does not answer `schema` (required fields, types, allowed values), or null. */
+export function answerError(
+  schema: Record<string, unknown>,
+  content: Record<string, unknown>,
+): string | null {
+  const props = (schema.properties ?? {}) as Record<
+    string,
+    { type?: string; enum?: unknown[]; title?: string }
+  >;
+  for (const key of Array.isArray(schema.required) ? (schema.required as string[]) : []) {
+    if (content[key] === undefined || content[key] === '')
+      return `${props[key]?.title ?? key} is required`;
+  }
+  for (const [key, value] of Object.entries(content)) {
+    const p = props[key];
+    if (!p) return `${key} is not asked for`;
+    const name = p.title ?? key;
+    if (p.enum && !p.enum.includes(value)) return `${name} must be one of ${p.enum.join(', ')}`;
+    if (p.type === 'boolean' && typeof value !== 'boolean') return `${name} must be true or false`;
+    if (p.type === 'string' && typeof value !== 'string') return `${name} must be text`;
+    if (
+      (p.type === 'number' || p.type === 'integer') &&
+      (typeof value !== 'number' || !Number.isFinite(value))
+    )
+      return `${name} must be a number`;
+    if (p.type === 'integer' && !Number.isInteger(value)) return `${name} must be a whole number`;
+  }
+  return null;
 }

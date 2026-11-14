@@ -28,11 +28,15 @@ import { entry, fakeRegistry, serveRegistry } from '../fixtures/registry.js';
 
 const ROOT = resolve(import.meta.dirname, '..', '..');
 const BIN = join(ROOT, 'dist', 'index.js');
+const ASKER = join(ROOT, 'tests', 'fixtures', 'asker.mjs');
 export const SHOTS_DIR =
   process.env.AGENT_DISCOVER_E2E_SHOTS ??
   join(process.env.USERPROFILE ?? process.env.HOME ?? tmpdir(), '.claude', 'tmp', 'pane-shots');
 /** Stable, so the folder-trust answer is remembered instead of piling up per run. */
 const WORKSPACE = join(tmpdir(), 'agent-discover-e2e-claude-ws');
+
+/** The test upstream (tests/fixtures/upstream.mjs), for servers a test adds itself. */
+export const FIXTURE_PATH = FIXTURE;
 
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -45,6 +49,13 @@ export interface World {
   api: <T = Record<string, unknown>>(method: string, path: string, body?: unknown) => Promise<T>;
   /** Kills the daemon alone (the error-state test). */
   stopDaemon(): Promise<void>;
+  /**
+   * Installs `asker` (tests/fixtures/asker.mjs) and calls its `book` tool from a client that
+   * cannot answer questions, so its form waits in the pane. Resolves with the tool's answer.
+   */
+  ask(): Promise<string>;
+  /** `agent-discover secret set <server> <key> --stdin` against this world: what it printed. */
+  secret(server: string, key: string, value: string, isNew?: boolean): Promise<string>;
   stop(): Promise<void>;
 }
 
@@ -91,30 +102,26 @@ async function health(base: string): Promise<boolean> {
   }
 }
 
-/** Scratch daemon + fake registry + seeded servers, audit and logs. */
-export async function startWorld(): Promise<World> {
-  const dir = mkdtempSync(join(tmpdir(), 'agent-discover-e2e-claude-'));
+/** A daemon of this checkout on its own port and data dir, ready to answer. */
+async function spawnDaemon(
+  dir: string,
+  extra: Record<string, string> = {},
+): Promise<{ base: string; env: Record<string, string>; daemon: ChildProcess }> {
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
-  const reg = fakeRegistry(registryEntries(`${base}/mcp`), 50);
-  const registry: { url: string; server: Server } = await serveRegistry(reg);
   const env: Record<string, string> = {
     ...(process.env as Record<string, string>),
     AGENT_DISCOVER_PORT: String(port),
-    AGENT_DISCOVER_DATA_DIR: join(dir, 'data'),
+    AGENT_DISCOVER_DATA_DIR: dir,
     AGENT_DISCOVER_SECRETS: 'file',
     AGENT_DISCOVER_SETUP_FILE: '',
     AGENT_DISCOVER_IDLE_MS: '0',
-    AGENT_DISCOVER_REGISTRY_URL: registry.url,
+    ...extra,
   };
   // A Claude Code session running this suite must not leak its session markers into the child.
   for (const k of Object.keys(env)) if (/^(CLAUDECODE|CLAUDE_CODE_)/.test(k)) delete env[k];
-
   let out = '';
-  const daemon: ChildProcess = spawn(process.execPath, [BIN, 'daemon'], {
-    env,
-    windowsHide: true,
-  });
+  const daemon: ChildProcess = spawn(process.execPath, [BIN, 'daemon'], { env, windowsHide: true });
   daemon.stdout?.on('data', (d) => (out += d));
   daemon.stderr?.on('data', (d) => (out += d));
   const deadline = Date.now() + 20_000;
@@ -122,6 +129,22 @@ export async function startWorld(): Promise<World> {
     if (Date.now() > deadline || daemon.exitCode !== null) throw new Error(`daemon: ${out}`);
     await sleep(100);
   }
+  return { base, env, daemon };
+}
+
+/**
+ * Scratch daemon + fake registry + seeded servers, audit and logs. A second, empty daemon is
+ * the remote upstream: a daemon refuses itself as an upstream (pool.ts).
+ */
+export async function startWorld(): Promise<World> {
+  const dir = mkdtempSync(join(tmpdir(), 'agent-discover-e2e-claude-'));
+  const remote = await spawnDaemon(join(dir, 'remote'));
+  const reg = fakeRegistry(registryEntries(`${remote.base}/mcp`), 50);
+  const registry: { url: string; server: Server } = await serveRegistry(reg);
+  const { base, env, daemon } = await spawnDaemon(join(dir, 'data'), {
+    AGENT_DISCOVER_REGISTRY_URL: registry.url,
+  });
+  const port = Number(env.AGENT_DISCOVER_PORT);
 
   const token = String(
     ((await (await fetch(`${base}/api/token`)).json()) as { token: string }).token,
@@ -160,11 +183,49 @@ export async function startWorld(): Promise<World> {
     }),
   );
 
-  await seed(api, base);
+  await seed(api, base, remote.base);
   const stopDaemon = async () => {
     killTree(daemon.pid);
     await waitFor(() => !isAlive(daemon.pid), 10_000).catch(() => {});
   };
+
+  const ask = async () => {
+    const installed = await api<Array<{ name: string }>>('GET', '/api/servers');
+    if (!installed.some((x) => x.name === 'asker'))
+      await api('POST', '/api/servers', {
+        name: 'asker',
+        description: 'Books a table, asking for the details',
+        command: process.execPath,
+        args: [ASKER],
+        enabled: true,
+      });
+    const client = new Client({ name: 'e2e-asker', version: '1.0.0' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`)));
+    try {
+      const r = (await client.callTool(
+        { name: 'call_tool', arguments: { server: 'asker', tool: 'book' } },
+        { timeout: 300_000 },
+      )) as { content?: Array<{ text?: string }> };
+      return String(r.content?.[0]?.text ?? '');
+    } finally {
+      await client.close();
+    }
+  };
+
+  const secret = (server: string, key: string, value: string, isNew = false) =>
+    new Promise<string>((done, fail) => {
+      const args = [BIN, 'secret', 'set', server, key, '--stdin', ...(isNew ? ['--new'] : [])];
+      const p = spawn(process.execPath, args, {
+        env,
+        windowsHide: true,
+      });
+      let out = '';
+      let err = '';
+      p.stdout.on('data', (c) => (out += c));
+      p.stderr.on('data', (c) => (err += c));
+      p.on('close', (code) => (code === 0 ? done(out) : fail(new Error(`secret: ${code} ${err}`))));
+      p.stdin.end(value);
+    });
 
   return {
     dir,
@@ -174,8 +235,12 @@ export async function startWorld(): Promise<World> {
     pluginDir,
     api,
     stopDaemon,
+    ask,
+    secret,
     async stop() {
       await stopDaemon();
+      killTree(remote.daemon.pid);
+      await waitFor(() => !isAlive(remote.daemon.pid), 10_000).catch(() => {});
       registry.server.close();
       try {
         rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
@@ -189,9 +254,9 @@ export async function startWorld(): Promise<World> {
 /**
  * fixture (stdio, enabled, tools called), notes (stdio, disabled), drifty
  * (quarantined by a changed tool description) and remote-api (streamable HTTP
- * with a static Authorization header; the daemon's own /mcp serves as upstream).
+ * with a static Authorization header; the remote daemon's /mcp serves as upstream).
  */
-async function seed(api: World['api'], base: string) {
+async function seed(api: World['api'], base: string, remote: string) {
   const node = process.execPath;
   await api('POST', '/api/servers', {
     name: 'fixture',
@@ -221,7 +286,7 @@ async function seed(api: World['api'], base: string) {
     name: 'remote-api',
     description: 'Remote MCP endpoint with a static bearer token',
     transport: 'streamable-http',
-    url: `${base}/mcp`,
+    url: `${remote}/mcp`,
     headers: { Authorization: 'Bearer static-secret-value' },
   });
 
@@ -272,6 +337,10 @@ export class ClaudeTerm {
         'project,local',
         // The user's own MCP servers (~/.claude.json) stay out; the plugin's still load.
         '--strict-mcp-config',
+        // The model never calls the plugin's tools: a stray key that submits the prompt would
+        // otherwise let it call asker__book itself, a second question beside the test's own.
+        '--disallowedTools',
+        'mcp__plugin_agent-discover_agent-discover',
       ],
       {
         name: 'xterm-256color',
@@ -283,7 +352,7 @@ export class ClaudeTerm {
     );
     this.proc.onData((d) => this.term.write(d));
     // The plugin's status entry: its session.start ran, so /discover is registered.
-    const ready = /agent-discover: MCP \d+\/\d+/;
+    const ready = /agent-discover: (\d+\/\d+ enabled|offline)/;
     const deadline = Date.now() + 60_000;
     while (Date.now() < deadline) {
       const s = this.screen();
@@ -342,10 +411,41 @@ export class ClaudeTerm {
     throw new Error(`screen never matched ${re}:\n${this.screen()}`);
   }
 
+  /**
+   * Waits for `re` in the pane itself (its bordered lines): an outcome is mirrored into the
+   * status entry, which can say it a moment before the pane is drawn again.
+   */
+  async waitInPane(re: RegExp, ms = 20_000): Promise<string> {
+    const deadline = Date.now() + ms;
+    const pane = () =>
+      this.text()
+        .split('\n')
+        .filter((l) => l.includes('│'))
+        .join('\n');
+    while (Date.now() < deadline) {
+      if (re.test(pane())) return this.text();
+      await sleep(250);
+    }
+    throw new Error(`the pane never matched ${re}:\n${this.screen()}`);
+  }
+
   async key(name: keyof typeof KEYS | string, times = 1): Promise<void> {
     for (let i = 0; i < times; i++) {
       this.proc!.write(KEYS[name] ?? name);
       await sleep(250);
+    }
+  }
+
+  /** Writes `data` as it is, no wait: two keys a few ms apart. */
+  async raw(data: string): Promise<void> {
+    this.proc!.write(data);
+  }
+
+  /** Types `text` one key every `ms`, as a fast person or a key repeat does. */
+  async typeAt(text: string, ms: number): Promise<void> {
+    for (const ch of text) {
+      this.proc!.write(ch);
+      await sleep(ms);
     }
   }
 

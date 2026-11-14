@@ -27,7 +27,7 @@ const SHUTDOWN_WAIT_MS = 10_000;
 const STALE_LOCK_MS = 30_000;
 const REPLAY_ID_PREFIX = '__agent_discover_shim_';
 
-function baseUrl(config: Config): string {
+export function baseUrl(config: Config): string {
   const host = config.host === '0.0.0.0' || config.host === '::' ? '127.0.0.1' : config.host;
   return `http://${host.includes(':') ? `[${host}]` : host}:${config.port}`;
 }

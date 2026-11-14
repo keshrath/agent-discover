@@ -8,6 +8,8 @@
 //   curl -s localhost:47321 -d '{"op":"discover"}'
 //   ops: discover {args?} | key {name, times?} | type {text} | press {label}
 //        focus {label} | wait {re} | screen | shot {label} | sync | quit
+//        api {method, path, body?}: the scratch daemon's REST API, as the pane's peer
+//        ask: a question from the asker fixture waits in the pane (answered in the background)
 //
 // `sync` copies plugin/hooks and plugin/types into the session's plugin copy;
 // the session watches it and reloads the mod. Shots land in SHOTS_DIR as drive-<label>.
@@ -39,6 +41,9 @@ type Op = {
   text?: string;
   label?: string;
   re?: string;
+  method?: string;
+  path?: string;
+  body?: unknown;
 };
 
 async function run(o: Op): Promise<string> {
@@ -81,6 +86,19 @@ async function run(o: Op): Promise<string> {
       const [file] = await renderShots(SHOTS_DIR, [label]);
       return `${file}\n${t.screen()}`;
     }
+    case 'api':
+      return JSON.stringify(await world.api(o.method ?? 'GET', o.path ?? '/api/status', o.body));
+    case 'ask':
+      void world.ask().then(
+        (a) =>
+          process.stdout.write(`drive: ${a}
+`),
+        (err: unknown) =>
+          process.stdout.write(`drive: ask failed: ${String(err)}
+`),
+      );
+      await sleep(2_500);
+      break;
     case 'quit':
       setTimeout(async () => {
         await t.kill();

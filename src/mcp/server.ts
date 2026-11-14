@@ -27,7 +27,11 @@ import {
 } from '@modelcontextprotocol/server';
 import type { AppContext } from '../context.js';
 import { splitToolName } from '../domain/lifecycle.js';
-import type { ElicitationAnswer, ElicitationContent } from '../domain/pool.js';
+import {
+  SELF_CAPABILITY,
+  type ElicitationAnswer,
+  type ElicitationContent,
+} from '../domain/pool.js';
 import { AuthRequiredError } from '../domain/oauth.js';
 import { readPackageMeta } from '../package-meta.js';
 import {
@@ -291,6 +295,8 @@ export function createMcpFactory(app: AppContext): McpFactory {
             tools: { listChanged: true },
             prompts: { listChanged: false },
             resources: { listChanged: false },
+            // Lets this daemon's pool recognize itself as an upstream (pool.ts).
+            experimental: { [SELF_CAPABILITY]: { instance: app.instance } },
           },
           instructions: INSTRUCTIONS,
           cacheHints: {

@@ -4,7 +4,7 @@
 
 import { describe, it, expect, beforeEach, afterEach, onTestFinished } from 'vitest';
 import type { CallToolResult } from '@modelcontextprotocol/client';
-import { startTestDaemon, installFixture, waitFor, type TestDaemon } from './helpers.js';
+import { FIXTURE, startTestDaemon, installFixture, waitFor, type TestDaemon } from './helpers.js';
 
 let d: TestDaemon;
 let events: number;
@@ -145,7 +145,7 @@ describe('call and connection races', () => {
 
   it('a disconnect during a pending connect drops the stale connection', async () => {
     const connecting = pool().connect('up');
-    await d.ctx.lifecycle.setSecret('up', 'FIXTURE_SECRET', 'fresh');
+    await d.ctx.lifecycle.setSecret('up', 'FIXTURE_SECRET', 'fresh', true);
     await connecting;
     const res = await d.ctx.lifecycle.callTool('up', 'env', { name: 'FIXTURE_SECRET' });
     expect(text(res)).toContain('fresh');
@@ -154,7 +154,7 @@ describe('call and connection races', () => {
   it("a stdio server gets its own env and the safe defaults, never the daemon's other variables", async () => {
     process.env.AGENT_DISCOVER_TEST_LEAK = 'daemon-only-token';
     onTestFinished(() => delete process.env.AGENT_DISCOVER_TEST_LEAK);
-    await d.ctx.lifecycle.setSecret('up', 'FIXTURE_SECRET', 'own');
+    await d.ctx.lifecycle.setSecret('up', 'FIXTURE_SECRET', 'own', true);
     const leak = await d.ctx.lifecycle.callTool('up', 'env', { name: 'AGENT_DISCOVER_TEST_LEAK' });
     expect(text(leak)).not.toContain('daemon-only-token');
     expect(text(await d.ctx.lifecycle.callTool('up', 'env', { name: 'FIXTURE_SECRET' }))).toContain(
@@ -167,6 +167,9 @@ describe('call and connection races', () => {
     d.ctx.servers.setEraVerdict('up', 'legacy');
     let release: (() => void) | undefined;
     const asked: string[] = [];
+    // The first call spawns the upstream: wait for its question itself, not on a deadline.
+    let firstAsked!: () => void;
+    const askedOnce = new Promise<void>((r) => (firstAsked = r));
     const first = d.ctx.lifecycle.callTool(
       'up',
       'confirm',
@@ -174,13 +177,14 @@ describe('call and connection races', () => {
       {
         onElicit: (q) => {
           asked.push(q.message);
+          firstAsked();
           return new Promise((r) => {
             release = () => r({ action: 'accept', content: { yes: true } });
           });
         },
       },
     );
-    await waitFor(() => asked.length === 1);
+    await askedOnce;
     const second = d.ctx.lifecycle.callTool('up', 'confirm', {}); // its caller cannot answer
     await waitFor(() => pool().listPendingElicitations().length === 1);
     expect(asked).toHaveLength(1);
@@ -210,6 +214,122 @@ describe('call and connection races', () => {
       success: false,
       response: 'boom',
     });
+  });
+
+  it('a child that dies on start, reached through an adopted verdict, says what it wrote to stderr', async () => {
+    await d.ctx.lifecycle.callTool('up', 'echo', { text: 'x' }); // caches the era verdict
+    await d.ctx.lifecycle.update('up', { args: [FIXTURE.replace('upstream.mjs', 'missing.mjs')] });
+    const health = await d.ctx.lifecycle.health('up');
+    expect(health.status).toBe('unhealthy');
+    // Found by the first request or by the connect itself: either way the stderr says why.
+    expect(health.error).toMatch(/stderr: [\s\S]*Cannot find module/);
+  });
+
+  it('a server that never answers is unhealthy within the check time, said so', async () => {
+    // Created without the install's index, which would itself wait out the connect.
+    d.ctx.servers.create({
+      name: 'mute',
+      command: process.execPath,
+      args: ['-e', 'setInterval(() => {}, 1e9)'],
+    });
+    const health = await d.ctx.lifecycle.health('mute');
+    expect(health.status).toBe('unhealthy');
+    expect(health.latency_ms).toBeLessThan(7_000); // under the pane's 8 s per REST call
+    expect(health.error).toMatch(/timed out|no answer within 5 s/);
+  }, 20_000);
+
+  it('an enable that fails while indexing is audited as a failed enable', async () => {
+    d.ctx.servers.create({
+      name: 'gone',
+      command: process.execPath,
+      args: ['C:/nope/missing.mjs'],
+    });
+    await expect(d.ctx.lifecycle.enable('gone')).rejects.toThrow();
+    const entry = d.ctx.trust.audit
+      .list({ limit: 5 })
+      .entries.find((e) => e.action === 'enable' && e.server === 'gone');
+    expect(entry).toMatchObject({ is_error: true });
+  });
+
+  it('refuses this daemon as its own upstream on every add path, before anything is stored', async () => {
+    const port = new URL(d.base).port;
+    for (const [i, input] of [
+      { transport: 'streamable-http' as const, url: `${d.base}/mcp` },
+      { transport: 'streamable-http' as const, url: `http://localhost:${port}/mcp` },
+      { transport: 'streamable-http' as const, url: `http://[::1]:${port}/anything` },
+      { command: 'npx', args: ['-y', 'agent-discover@^3'] },
+      { command: 'agent-discover', args: [] },
+    ].entries())
+      await expect(d.ctx.lifecycle.install({ name: `self${i}`, ...input })).rejects.toThrow(
+        /is this agent-discover daemon itself/,
+      );
+    expect(d.ctx.lifecycle.get('self0')).toBeNull();
+    // Nor by an update that points an installed server at it.
+    await expect(
+      d.ctx.lifecycle.update('up', { command: 'npx', args: ['-y', 'agent-discover'] }),
+    ).rejects.toThrow(/daemon itself/);
+    // Another daemon (another port) is an upstream like any other.
+    await expect(
+      d.ctx.lifecycle.install({
+        name: 'other',
+        transport: 'streamable-http',
+        url: 'http://127.0.0.1:9/mcp',
+      }),
+    ).resolves.toBeDefined();
+  });
+
+  it('a server whose secrets are missing installs disabled and refuses to enable until set', async () => {
+    const { server } = await d.ctx.lifecycle.install(
+      { name: 'needs', command: process.execPath, args: [FIXTURE], env: { API_KEY: '' } },
+      { enable: true },
+    );
+    expect(server.enabled).toBe(false);
+    expect(d.ctx.lifecycle.missingSecrets(server)).toEqual(['API_KEY']);
+    await expect(d.ctx.lifecycle.enable('needs')).rejects.toThrow(
+      /API_KEY not set; run: npx -y agent-discover@\^3\.3 secret set needs API_KEY/,
+    );
+    await d.ctx.lifecycle.setSecret('needs', 'API_KEY', 'k');
+    await expect(d.ctx.lifecycle.enable('needs')).resolves.toMatchObject({ enabled: true });
+  });
+
+  it('refuses env and header names a shell would read, on every add and update path', async () => {
+    for (const input of [
+      { command: 'node', args: ['x'], env: { 'A;whoami #': '' } },
+      {
+        transport: 'streamable-http' as const,
+        url: 'http://127.0.0.1:9/mcp',
+        headers: { 'X-K`whoami`&calc': '' },
+      },
+      {
+        transport: 'streamable-http' as const,
+        url: 'http://127.0.0.1:9/mcp',
+        headers: { "X-'a'": '' },
+      },
+    ])
+      await expect(d.ctx.lifecycle.install({ name: 'evil', ...input })).rejects.toThrow(
+        /is not a plain name/,
+      );
+    await expect(d.ctx.lifecycle.update('up', { env: { '$(id)': '' } })).rejects.toThrow(
+      /is not a plain name/,
+    );
+    for (const [command, args] of [
+      ['powershell', ['-c', 'npx -y agent-discover']],
+      ['npx', ['-y', 'npm:agent-discover']],
+    ] as const)
+      await expect(
+        d.ctx.lifecycle.install({ name: 'wrap', command, args: [...args] }),
+      ).rejects.toThrow(/daemon itself/);
+  });
+
+  it('a config value moved into the secret store leaves only its name in the config', async () => {
+    await installFixture(d, 'plainval', { TOKEN: 'abc' });
+    await d.ctx.lifecycle.storeConfigValueAsSecret('plainval', 'TOKEN');
+    const s = d.ctx.lifecycle.get('plainval')!;
+    expect(s.env.TOKEN).toBe('');
+    expect(d.ctx.secrets.get(s, 'TOKEN')).toBe('abc');
+    await expect(d.ctx.lifecycle.storeConfigValueAsSecret('plainval', 'TOKEN')).rejects.toThrow(
+      /has no value in its config/,
+    );
   });
 
   it('a command with spaces in its path that exits early is not reported as missing', async () => {

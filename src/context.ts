@@ -5,6 +5,7 @@
 // context lives in the daemon; every transport (MCP, REST) shares it.
 // =============================================================================
 
+import { randomUUID } from 'node:crypto';
 import { createDb, resolveDbPath, type Db, type DbOptions } from './storage/database.js';
 import { loadConfig, type Config } from './config.js';
 import { ServerStore } from './domain/servers.js';
@@ -28,6 +29,8 @@ import type { Telemetry } from './domain/trust/telemetry.js';
 
 export interface AppContext {
   readonly config: Config;
+  /** This daemon's id: its MCP endpoint advertises it, and the pool refuses an upstream that answers with it. */
+  readonly instance: string;
   readonly db: Db;
   readonly servers: ServerStore;
   readonly index: ToolIndex;
@@ -85,7 +88,10 @@ export function createContext(options: ContextOptions = {}): AppContext {
     `http://127.0.0.1:${config.port}/oauth/callback`,
     config.oauthClientMetadataUrl,
   );
+  const instance = randomUUID();
   const lifecycle = new ServerLifecycle({
+    instance,
+    port: config.port,
     servers,
     index,
     secrets,
@@ -104,6 +110,7 @@ export function createContext(options: ContextOptions = {}): AppContext {
 
   return {
     config,
+    instance,
     db,
     servers,
     index,

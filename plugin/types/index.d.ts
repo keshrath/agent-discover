@@ -14,6 +14,10 @@ export type AgentDiscoverServer = {
   registry_name: string | null;
   /** The npm or PyPI package it was installed from; Browse matches results by it. */
   package_name: string | null;
+  /** Quarantined, and the person chose Keep disabled for the tools it reports now. */
+  kept: boolean;
+  /** Declared secrets with no value: it stays off until they are set. */
+  missing: string[];
 };
 
 /** One field of an upstream elicitation form (requestedSchema property). */
@@ -24,6 +28,8 @@ export type AgentDiscoverField = {
   /** Allowed values (enum), drawn as a Select. */
   options: string[];
   required: boolean;
+  /** The schema's `default`, what the field starts at ('' without one). */
+  default: string;
 };
 
 /** An upstream server's question waiting for the person (GET /api/elicitations). */
@@ -32,6 +38,8 @@ export type AgentDiscoverElicitation = {
   server: string;
   message: string;
   fields: AgentDiscoverField[];
+  /** When the daemon cancels it unanswered (epoch ms). */
+  expiresAt: number;
 };
 
 /** What the daemon looked like at the last poll. `isUp` false: nothing else is meaningful. */
@@ -41,7 +49,7 @@ export type AgentDiscoverSnapshot = {
   origin: string;
   servers: AgentDiscoverServer[];
   elicitations: AgentDiscoverElicitation[];
-  /** Names of servers that need a look (quarantined, or enabled and unhealthy). */
+  /** Names of servers that need a look (quarantined and not kept off, or enabled and unhealthy). */
   attention: string[];
 };
 
@@ -104,8 +112,12 @@ export type AgentDiscoverDetail = {
   health: { status: string; latency_ms: number; error: string | null } | null;
 };
 
-/** A tool whose input schema is unfolded in the detail view. */
-export type AgentDiscoverTool = { server: string; tool: string; schema: string };
+/** A tool unfolded in the detail view: its parameters, read from its input schema. */
+export type AgentDiscoverTool = {
+  server: string;
+  tool: string;
+  params: { name: string; type: string; required: boolean; description: string }[];
+};
 
 export type AgentDiscoverEntry = {
   source: string;
@@ -149,6 +161,8 @@ export type AgentDiscoverPlan = {
   }[];
   /** Keys the person typed a value for. */
   filled: string[];
+  /** What was typed for requirements that are not secret, drawn back in their fields. */
+  values: Record<string, string>;
 };
 
 export type AgentDiscoverLogs = {
@@ -189,7 +203,7 @@ declare module 'claude-code' {
       route: AgentDiscoverRoute;
       detail: AgentDiscoverDetail | null;
       tool: AgentDiscoverTool | null;
-      /** An action waiting for a second press ("uninstall:github"). */
+      /** An action waiting for a second press ("uninstall:github", "delete-secret:API_KEY"). */
       confirm: string | null;
       browse: AgentDiscoverBrowse | null;
       plan: AgentDiscoverPlan | null;
@@ -201,12 +215,22 @@ declare module 'claude-code' {
       notice: string | null;
       /** Attention signature the person dismissed from the band; it returns when that changes. */
       dismissed: string | null;
-      /** Length of what was typed into each masked field (secret values), by field id. */
-      masked: Record<string, number>;
-      /** The config key whose secret is being set in the server detail. */
+      /** The config key whose set command is shown in the server detail. */
       editing: string | null;
       /** The pane is open and drawn: the attention band stays out of its way. */
       paneOpen: boolean;
+      /** What was typed into each question's fields, by question id then field name. */
+      answers: Record<string, Record<string, string>>;
+      /** The key of the element holding the pane's focus ring, as the last ui.focus left it. */
+      focused: string | null;
+      /** Bumped when the ring must land after the next drawing (the Refresh button's key). */
+      rev: number;
+      /** Server names in the order the list draws them; kept while the pane holds the keys. */
+      order: string[];
+      /** The text fields' generation: their keys carry it, a new one draws them afresh. */
+      gen: number;
+      /** What each text field (by base key) starts with when drawn afresh: what was typed. */
+      seeds: Record<string, string>;
     };
   }
 }

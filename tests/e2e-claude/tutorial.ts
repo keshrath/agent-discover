@@ -64,7 +64,7 @@ async function record(): Promise<Recording> {
         await typeSlowly('/discover');
         await sleep(400);
         await t.key('ENTER');
-        await t.waitFor(/remote-api\s+installed/);
+        await t.waitFor(/remote-api\s+disabled/);
       },
     );
     await step(
@@ -80,7 +80,7 @@ async function record(): Promise<Recording> {
         await t.focus('fixture');
         await sleep(700);
         await t.key('ENTER');
-        await t.waitFor(/Tools \(9\)/);
+        await t.waitFor(/Tools 9/);
       },
       3_000,
     );
@@ -90,18 +90,18 @@ async function record(): Promise<Recording> {
       async () => {},
       3_500,
     );
-    await step('tool', 'Enter on a tool shows its full description and input schema', async () => {
+    await step('tool', 'Enter on a tool unfolds its description and parameters', async () => {
       await t.focus('▸ echo');
       await sleep(500);
       await t.key('ENTER');
-      await t.waitFor(/"text": \{/);
+      await t.waitFor(/text string, required/);
     });
     await step(
       'back',
       '‹ Servers (or the 1 key) goes back to the list',
       async () => {
         await t.key('1');
-        await t.waitFor(/remote-api\s+installed/);
+        await t.waitFor(/remote-api\s+disabled/);
       },
       1_800,
     );
@@ -112,7 +112,7 @@ async function record(): Promise<Recording> {
         await t.focus('drifty');
         await sleep(500);
         await t.key('ENTER');
-        await t.waitFor(/Its tools changed since you approved them/);
+        await t.waitFor(/Its tools changed since they were last approved/);
       },
       4_000,
     );
@@ -120,7 +120,7 @@ async function record(): Promise<Recording> {
       'approve',
       'Approve accepts the new definitions; Keep disabled leaves it off',
       async () => {
-        await t.key('ENTER');
+        await t.press('Approve'); // the person's own Tab: the ring opens on the way back
         await t.waitFor(/approved drifty/);
       },
     );
@@ -129,6 +129,7 @@ async function record(): Promise<Recording> {
       'The 2 key opens Browse: search the MCP Registry, npm and PyPI',
       async () => {
         await t.key('2');
+        await t.key('2'); // the same tab again asks to type: the ring enters Search
         await sleep(600);
         await typeSlowly('weather');
         await t.key('ENTER');
@@ -148,21 +149,22 @@ async function record(): Promise<Recording> {
       3_500,
     );
     await step(
-      'secret',
-      'A required secret goes into a masked field: only dots are drawn',
+      'install',
+      'A required secret is never typed into the pane: install it disabled, then set it',
       async () => {
-        await typeSlowly('wk-secret-999', 90);
-        await sleep(400);
-        await t.key('ENTER');
-        await t.waitFor(/secret · typed/);
+        await t.press('Install (disabled)'); // the person's own Tab: the ring never lands there
+        await t.waitFor(/installed weather, disabled/, 30_000);
       },
+      3_500,
     );
     await step(
-      'install',
-      'Install and enable: installed, indexed and ready to use',
+      'secret',
+      'The command shown asks for the secret in a terminal, where nothing draws it',
       async () => {
-        await t.key('ENTER');
-        await t.waitFor(/installed weather/, 30_000);
+        await world.secret('weather', 'X-Weather-Key', 'wk-secret-999');
+        await t.waitFor(/X-Weather-Key header · stored as a secret/, 20_000);
+        await t.press('Enable');
+        await t.waitFor(/enabled weather/, 30_000);
       },
       3_500,
     );

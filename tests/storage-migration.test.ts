@@ -121,3 +121,25 @@ describe('migration 7 (v1.4 → 2.0)', () => {
     again.close();
   });
 });
+
+describe('migration 12', () => {
+  it('clears protocol verdicts stored before 3.3: they carry no instance id', () => {
+    dir = mkdtempSync(join(tmpdir(), 'agent-discover-mig12-'));
+    const raw = new Database(join(dir, 'db.sqlite'));
+    runMigrations(
+      raw,
+      migrations.filter((m) => m.version <= 11),
+    );
+    raw
+      .prepare(
+        `INSERT INTO servers (name, source, transport, url, protocol_era, discover_result, era_checked_at)
+         VALUES ('self', 'manual', 'streamable-http', 'http://127.0.0.1:3424/mcp', 'modern', '{}', '2026-11-01 10:00:00')`,
+      )
+      .run();
+    runMigrations(raw, migrations);
+    expect(
+      raw.prepare('SELECT protocol_era, discover_result, era_checked_at FROM servers').get(),
+    ).toEqual({ protocol_era: null, discover_result: null, era_checked_at: null });
+    raw.close();
+  });
+});

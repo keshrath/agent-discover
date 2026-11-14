@@ -6,6 +6,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import type { Client, CallToolResult } from '@modelcontextprotocol/client';
 import {
   FIXTURE,
+  acceptAsForm,
   connectClient,
   installFixture,
   startTestDaemon,
@@ -117,6 +118,41 @@ describe.each(['modern', 'legacy'] as const)('%s client', (era) => {
       arguments: { server: 'up', tool: 'structured', arguments: { city: 'Graz' } },
     })) as CallToolResult;
     expect(structured.structuredContent).toEqual({ city: 'Graz', celsius: 21 });
+  });
+
+  it('Accept on the consent form, as a form sends it, installs: no field starts unset', async () => {
+    const forms: Record<string, unknown>[] = [];
+    let answer: 'form' | 'bare' | 'no' | 'invalid' = 'form';
+    const c = await client({
+      era,
+      elicit: (_m, schema) => {
+        forms.push(schema);
+        if (answer === 'bare') return { action: 'accept' }; // Accept alone, no content
+        if (answer === 'no') return { action: 'accept', content: { confirm: false } };
+        if (answer === 'invalid') return { action: 'accept', content: { confirm: 'false' } };
+        return acceptAsForm(schema);
+      },
+    });
+    const install = async (name: string) =>
+      (await c.callTool({
+        name: 'install_server',
+        arguments: { name, command: process.execPath, args: [FIXTURE] },
+      })) as CallToolResult;
+    expect((await install('viaForm')).structuredContent).not.toMatchObject({ status: 'declined' });
+    expect(d.ctx.servers.get('viaForm')).not.toBeNull();
+    const confirm = (forms[0]!.properties as Record<string, Record<string, unknown>>).confirm;
+    expect(confirm).toMatchObject({ type: 'boolean', default: true });
+    expect((forms[0]!.required as string[] | undefined) ?? []).not.toContain('confirm');
+    answer = 'bare';
+    expect((await install('viaBare')).structuredContent).not.toMatchObject({ status: 'declined' });
+    expect(d.ctx.servers.get('viaBare')).not.toBeNull();
+    answer = 'no';
+    expect((await install('viaNo')).structuredContent).toMatchObject({ status: 'declined' });
+    expect(d.ctx.servers.get('viaNo')).toBeNull();
+    // Content that does not validate (a buggy form, a string "false") is no consent.
+    answer = 'invalid';
+    expect((await install('viaInvalid')).structuredContent).toMatchObject({ status: 'declined' });
+    expect(d.ctx.servers.get('viaInvalid')).toBeNull();
   });
 
   it('installs only after the user confirms via elicitation', async () => {

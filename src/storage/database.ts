@@ -539,6 +539,16 @@ export const migrations: Migration[] = [
     version: 11,
     up: (db: Database.Database) => db.exec('DROP TABLE IF EXISTS test_presets;'),
   },
+  {
+    // 3.3 recognizes this daemon as an upstream by an instance id in its capabilities. A stored
+    // protocol verdict replays the capabilities seen before 3.3 (no id) and a modern one never
+    // expires: clear them once so every server is asked afresh.
+    version: 12,
+    up: (db: Database.Database) =>
+      db.exec(
+        'UPDATE servers SET protocol_era = NULL, discover_result = NULL, era_checked_at = NULL;',
+      ),
+  },
 ];
 
 function safeJson(raw: string | null): unknown {

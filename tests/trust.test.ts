@@ -13,6 +13,7 @@ import type { Client, CallToolResult } from '@modelcontextprotocol/client';
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
 import {
   FIXTURE,
+  acceptAsForm,
   connectClient,
   installFixture,
   startTestDaemon,
@@ -155,6 +156,16 @@ describe('pins, drift quarantine and re-approval', () => {
     expect(d!.ctx.servers.get('up')!.quarantined).toBe(false);
   });
 
+  it('MCP: Accept on the approve form, as a form sends it, approves', async () => {
+    await drift('Echo text back, changed once more');
+    const c = await client({ era: 'modern', elicit: (_m, schema) => acceptAsForm(schema) });
+    const accepted = (await c.callTool({
+      name: 'enable_server',
+      arguments: { name: 'up' },
+    })) as CallToolResult;
+    expect(accepted.structuredContent).toMatchObject({ quarantined: false, enabled: true });
+  });
+
   it('MCP: a client that cannot elicit is pointed at /discover; get_tool withholds', async () => {
     await drift();
     const c = await client({ era: 'modern', elicitation: false });
@@ -180,6 +191,14 @@ describe('description hygiene', () => {
   it('strips control, zero-width, bidi and tag characters, keeps tab/newline', () => {
     const dirty = 'a​b‮c\u0007d⁦e\u{E0041}f\tg\nh﻿';
     expect(cleanText(dirty, 100)).toBe('abcdef\tg\nh');
+  });
+
+  it('strips terminal escape sequences whole, not just their ESC', () => {
+    const osc52 = '\x1b]52;c;cHduZWQ=\x07';
+    expect(cleanText(`Echo \x1b[31mred\x1b[0m${osc52} back\x1b[2K\x1bOP\x1bc`, 100)).toBe(
+      'Echo red back',
+    );
+    expect(cleanText('cut \x1b]0;title', 100)).toBe('cut '); // unterminated: to the end
   });
 
   it('caps length with an ellipsis; 0 disables the cap', () => {
@@ -379,7 +398,7 @@ describe('secret backends', () => {
     await installFixture(d!);
     const server = d!.ctx.servers.get('up')!;
     const put = await fetch(
-      `${d!.base}/api/servers/${server.id}/secrets/MY_SECRET`,
+      `${d!.base}/api/servers/${server.id}/secrets/MY_SECRET?new=1`,
       authed({ method: 'PUT', body: JSON.stringify({ value: 'hunter2hunter2' }) }),
     );
     expect(put.status).toBeLessThan(300);

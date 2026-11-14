@@ -13,20 +13,23 @@ import { entry, fakeRegistry, serveRegistry, type FakeRegistry } from './fixture
 
 let d: TestDaemon;
 let reg: FakeRegistry;
+let remote: TestDaemon;
 let regServer: Server;
 
 beforeAll(async () => {
   reg = fakeRegistry([]);
   const served = await serveRegistry(reg);
   regServer = served.server;
+  // The remote upstream is another daemon: a daemon refuses itself as an upstream.
+  remote = await startTestDaemon();
   d = await startTestDaemon({ registryUrl: served.url });
   reg.entries.push(
     entry('io.github.acme/self', '1.0.0', {
-      description: 'agent-discover itself, over http',
-      remotes: [{ type: 'streamable-http', url: `${d.base}/mcp` }],
+      description: 'another agent-discover, over http',
+      remotes: [{ type: 'streamable-http', url: `${remote.base}/mcp` }],
     }),
     entry('io.github.other/self', '1.0.0', {
-      remotes: [{ type: 'streamable-http', url: `${d.base}/mcp` }],
+      remotes: [{ type: 'streamable-http', url: `${remote.base}/mcp` }],
     }),
     entry('io.github.acme/bundle', '1.0.0', {
       packages: [
@@ -37,6 +40,7 @@ beforeAll(async () => {
 });
 afterAll(async () => {
   await d.stop();
+  await remote.stop();
   regServer.close();
 });
 
@@ -63,7 +67,7 @@ describe('install routes', () => {
     expect(plan).toMatchObject({
       server: 'self',
       transport: 'streamable-http',
-      url: `${d.base}/mcp`,
+      url: `${remote.base}/mcp`,
       provenance: { registry: { publisher: 'github:acme' }, remote: { type: 'streamable-http' } },
     });
     expect(plan.warnings).toContain('remote endpoint is not served over https');
