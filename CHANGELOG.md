@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.4.0] - 2026-11-21
+
+The /discover pane is redesigned for the Claude desktop app's native surface, and the terminal version is calmer.
+
+### Added
+
+- **Desktop layout**: a header of figure tiles (servers, enabled, tools, errors, to review), the tabs as native buttons with the open one primary, and, in a wide pane, the server list beside the open server instead of in its place. With nothing open the right side charts the tools and errors of each server.
+- **Server detail in parts on desktop**: Overview (command or endpoint, source, health, calls, errors, sign-in), Tools (with a chart of the calls and failures per tool) and Config (env, header and secret names, never values, and the CLI command that sets a secret). The detail closes with the native close control.
+- **Logs chart** on desktop: the recent calls per server, failures in red.
+- **Widget glance**: a minimized pane on desktop shows servers enabled out of installed, tools, errors and what needs a look.
+- **One-line server rows** in a terminal pane 90 columns or wider: the state and facts beside the name.
+
 ## [3.3.0] - 2026-11-13
 
 The plugin is brought up to Claude Code 2.1.323's mod API, and the /discover pane gets a UX pass from a review in the real CLI.

@@ -56,6 +56,9 @@ export type AgentDiscoverSnapshot = {
 export type AgentDiscoverTab = 'servers' | 'browse' | 'logs' | 'audit';
 
 /** Which view the pane shows; `server` set on the servers tab is that server's detail. */
+/** The part of a server's detail shown on desktop, where the detail sits beside the list. */
+export type AgentDiscoverSection = 'overview' | 'tools' | 'config';
+
 export type AgentDiscoverRoute = { tab: AgentDiscoverTab; server: string | null };
 
 export type AgentDiscoverConfigKey = {
@@ -231,6 +234,7 @@ declare module 'claude-code' {
       gen: number;
       /** What each text field (by base key) starts with when drawn afresh: what was typed. */
       seeds: Record<string, string>;
+      section: AgentDiscoverSection;
     };
   }
 }

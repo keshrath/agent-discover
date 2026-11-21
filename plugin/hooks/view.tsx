@@ -1,7 +1,10 @@
 // Trees for the /discover pane and the attention band. Pure: state in, elements out;
-// the actions come from register.tsx. Laid out for the docked sidebar first (about 38
-// to 70 columns): a one-line tab bar, two-line rows, labels beside wrapping values.
-// Wider panes only get more room per line; nothing depends on it.
+// the actions come from register.tsx. One tree for every surface, branching on
+// `surface` only where the layout differs. Terminal: laid out for the docked sidebar
+// first (about 38 to 70 columns): a one-line tab bar, two-line rows (one line from 90
+// columns), labels beside wrapping values. Desktop: figure tiles, native tab buttons,
+// the list beside the open server from 72 columns, the detail in parts, Svg charts;
+// as a widget, a glance.
 import type { Elements, RenderElement } from 'claude-code';
 
 import type {
@@ -15,6 +18,7 @@ import type {
   AgentDiscoverLogs,
   AgentDiscoverPlan,
   AgentDiscoverRoute,
+  AgentDiscoverSection,
   AgentDiscoverServer,
   AgentDiscoverSnapshot,
   AgentDiscoverTab,
@@ -26,7 +30,8 @@ export type El = Pick<
   Elements['terminal'],
   'Box' | 'Text' | 'Button' | 'Link' | 'Code' | 'Progress'
 > &
-  Partial<Pick<Elements['terminal'], 'Input' | 'Select'>>;
+  Partial<Pick<Elements['terminal'], 'Input' | 'Select'>> &
+  Partial<Pick<Elements['desktop'], 'Svg'>>;
 
 export type Actions = {
   refresh: () => void;
@@ -54,6 +59,8 @@ export type Actions = {
   /** Moves a value written in the config into the secret store (the daemon moves it). */
   moveSecret: (name: string, key: string) => void;
   deleteSecret: (name: string, key: string) => void;
+  /** Shows one part of a server's detail (desktop draws it in parts). */
+  section: (to: AgentDiscoverSection) => void;
   toggleTool: (name: string, tool: string) => void;
   search: (query: string) => void;
   syncRegistry: () => void;
@@ -181,7 +188,7 @@ export function isStillSafe(
   if (isRisky(key)) return false;
   // Controls every view of their kind draws; a button that only opens a confirmation is safe.
   if (
-    /^(tab:|audit-|logs-reload$|back$|health$|reindex$|reset$|keep$|uninstall$|search$|secadd$|empty-browse$|plan-back$|plan-cancel$|secedit-cancel$)/.test(
+    /^(tab:|audit-|logs-reload$|back$|health$|reindex$|reset$|keep$|uninstall$|search$|secadd$|empty-browse$|plan-back$|plan-cancel$|secedit-cancel$|section:)/.test(
       key,
     )
   )
@@ -463,6 +470,41 @@ export function errorLines(error: string): string[] {
  */
 export type Fields = { gen: number; seeds: Record<string, string> };
 
+const xml = (v: string) =>
+  v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+/**
+ * A horizontal bar chart as SVG markup (desktop's `Svg`): one row a label, the bar of `value`
+ * with its `bad` part in red at the end, and the figure. Colours read on light and dark.
+ */
+export function barChart(rows: { label: string; value: number; bad?: number }[], unit: string) {
+  const ROW = 22;
+  const LABEL = 150;
+  const BAR = 230;
+  const width = LABEL + BAR + 110;
+  const max = Math.max(1, ...rows.map((r) => r.value));
+  const bars = rows.map((r, i) => {
+    const y = i * ROW + 4;
+    const w = Math.max(r.value ? 2 : 0, (r.value / max) * BAR);
+    const bad = r.value ? (Math.min(r.bad ?? 0, r.value) / r.value) * w : 0;
+    const name = r.label.length > 22 ? `${r.label.slice(0, 21)}…` : r.label;
+    const figure = `${r.value} ${unit}${r.bad ? `, ${r.bad} failed` : ''}`;
+    return [
+      `<text x="${LABEL - 8}" y="${y + 13}" text-anchor="end">${xml(name)}</text>`,
+      `<rect x="${LABEL}" y="${y + 2}" width="${BAR}" height="14" rx="3" fill="#8a8f98" fill-opacity="0.15"/>`,
+      w > 0
+        ? `<rect x="${LABEL}" y="${y + 2}" width="${w - bad}" height="14" rx="3" fill="#5d8da8"/>`
+        : '',
+      bad > 0
+        ? `<rect x="${LABEL + w - bad}" y="${y + 2}" width="${bad}" height="14" rx="3" fill="#d9534f"/>`
+        : '',
+      `<text x="${LABEL + BAR + 8}" y="${y + 13}">${xml(figure)}</text>`,
+    ].join('');
+  });
+  const height = rows.length * ROW + 8;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" font-family="system-ui, sans-serif" font-size="12" fill="#8a8f98">${bars.join('')}</svg>`;
+}
+
 type ViewProps = { el: El; on: Actions; fields: Fields };
 
 /** Keys of the elements that take typed keys: a hotkey pressed there is typed into them. */
@@ -641,7 +683,16 @@ export type PaneProps = ViewProps & {
   fields: Fields;
   /** Server names in the order the list draws them (register.tsx keeps it stable). */
   order: string[];
+  /** Where the pane is drawn: desktop draws the native layout, every other surface the compact one. */
+  surface: string;
+  /** `widget` (desktop, a minimized pane) draws the glance alone. */
+  placement: string;
+  /** The part of a server's detail desktop shows. */
+  section: AgentDiscoverSection;
 };
+
+/** A desktop pane this wide draws the server list and the open server side by side. */
+export const BESIDE_COLUMNS = 72;
 
 /** Tab, label and the hotkey that opens it while the pane holds the keyboard. */
 const TABS: [AgentDiscoverTab, string, string][] = [
@@ -717,13 +768,17 @@ function startingOn(el: El, auto: string): El {
 
 export function Pane(p: PaneProps) {
   const { snap, route, on, fields } = p;
+  if (p.placement === 'widget') return <Glance el={p.el} snap={snap} />;
+  const isDesktop = p.surface === 'desktop';
+  const isBeside = isDesktop && p.columns >= BESIDE_COLUMNS;
   // The daemon's port when not the default: the commands the pane shows must reach it.
   const listens = /:(\d+)$/.exec(snap.origin)?.[1] ?? null;
   const port = listens === '3424' ? null : listens;
   const names = new Set(snap.servers.map((s) => s.name));
   // Where a take of the keys (ctrl+x tab, an open with focus) starts the ring: the landing.
   const el = startingOn(
-    p.el,
+    // Charts are desktop's: another surface's table may carry an Svg it draws as nothing.
+    isDesktop ? p.el : { ...p.el, Svg: undefined },
     landingKey({
       isUp: snap.isUp,
       route,
@@ -764,7 +819,27 @@ export function Pane(p: PaneProps) {
   // One line from 38 columns up: shorter gaps, then shorter words, as the pane narrows.
   const isNarrow = p.columns < 52;
   const isTight = p.columns < 42;
-  const tabs = (
+  // Desktop draws its native buttons: the open tab is the primary one.
+  const tabs = isDesktop ? (
+    <Box flexWrap="wrap" columnGap={1} rowGap={1}>
+      {TABS.map(([tab, label, hotkey]) => (
+        <Button
+          key={`tab:${tab}`}
+          label={label}
+          {...(isTyping ? {} : { hotkey })}
+          {...(route.tab === tab ? { variant: 'primary' as const } : {})}
+          onPress={() => on.go(tab)}
+        />
+      ))}
+      <Button
+        key={refreshKey(snap.isUp, p.rev)}
+        label="Refresh"
+        {...(isTyping ? {} : { hotkey: 'r' })}
+        dimColor
+        onPress={on.refresh}
+      />
+    </Box>
+  ) : (
     <Box flexWrap="wrap" columnGap={isNarrow ? 1 : 2}>
       {/* Every tab is a Button, the open one too: a digit for it is the pane's, never the prompt's. */}
       {TABS.map(([tab, wide, hotkey]) => {
@@ -833,15 +908,30 @@ export function Pane(p: PaneProps) {
           confirm={p.confirm}
           editing={p.editing}
           port={port}
-          columns={p.columns}
+          columns={isBeside ? p.columns - listWidth(p.columns) - 2 : p.columns}
+          section={isDesktop ? p.section : null}
+          isBeside={isBeside}
         />
       ) : (
         <Progress label={route.server} valueText="loading…" />
       );
   else if (route.tab === 'servers')
-    body = (
-      <Servers el={el} on={on} fields={fields} snap={snap} order={p.order} columns={p.columns} />
-    );
+    body =
+      isBeside && snap.servers.length > 0 ? (
+        <Overview el={el} snap={snap} />
+      ) : (
+        <Box flexDirection="column" gap={1}>
+          <Servers
+            el={el}
+            on={on}
+            fields={fields}
+            snap={snap}
+            order={p.order}
+            columns={p.columns}
+          />
+          {isDesktop && snap.servers.length > 0 && <Overview el={el} snap={snap} />}
+        </Box>
+      );
   else if (route.tab === 'browse')
     body = (
       <Browse
@@ -856,14 +946,35 @@ export function Pane(p: PaneProps) {
     );
   else if (route.tab === 'logs') body = <Logs el={el} on={on} fields={fields} logs={p.logs} />;
   else body = <Audit el={el} on={on} fields={fields} audit={p.audit} />;
+  // Desktop, wide: the list stays on the left, the open server (or the overview) on the right.
+  if (isBeside && route.tab === 'servers' && snap.servers.length > 0)
+    body = (
+      <Box columnGap={2}>
+        <Box flexDirection="column" width={listWidth(p.columns)} flexShrink={0}>
+          <Servers
+            el={el}
+            on={on}
+            fields={fields}
+            snap={snap}
+            order={p.order}
+            columns={listWidth(p.columns)}
+            selected={route.server ?? ''}
+          />
+        </Box>
+        <Box flexDirection="column" flexGrow={1} flexShrink={1}>
+          {body}
+        </Box>
+      </Box>
+    );
 
   return (
     <Box flexDirection="column" gap={1} width={p.columns}>
+      {isDesktop && <Stats el={el} snap={snap} />}
       <Box flexDirection="column">
         {tabs}
         {/* One status line under the tabs: the action in flight, else its outcome, else the
-            keys. */}
-        {status ?? hint}
+            keys. Desktop is worked with the pointer: no key hint there. */}
+        {status ?? (isDesktop ? null : hint)}
       </Box>
       {snap.elicitations.map((q) => (
         <Question
@@ -996,7 +1107,14 @@ function Servers({
   snap,
   order,
   columns,
-}: ViewProps & { snap: AgentDiscoverSnapshot; order: string[]; columns: number }) {
+  selected,
+}: ViewProps & {
+  snap: AgentDiscoverSnapshot;
+  order: string[];
+  columns: number;
+  /** Set (the open server's name, or '') when the list stands beside the detail: one line a row. */
+  selected?: string;
+}) {
   const { Box, Text, Button } = el;
   const servers = snap.servers;
   if (servers.length === 0)
@@ -1020,6 +1138,54 @@ function Servers({
     ...order.flatMap((n) => servers.filter((s) => s.name === n)),
     ...sortServers(servers.filter((s) => !order.includes(s.name))),
   ];
+  if (selected !== undefined)
+    return (
+      <Box flexDirection="column">
+        {sorted.map((s) => {
+          const st = state(s);
+          const tone = s.kept ? undefined : TONE[st];
+          const isOpen = s.name === selected;
+          const name = clip(s.name, Math.max(8, columns - 10));
+          return (
+            <Box key={`row:${s.name}`} columnGap={1}>
+              <Box flexGrow={1} flexShrink={1}>
+                <Button
+                  key={`open:${s.name}`}
+                  label={`${MARK[st]} ${name}`}
+                  plain
+                  onPress={() => on.open(s.name)}
+                >
+                  <Text {...color(tone)}>{MARK[st]}</Text>{' '}
+                  {isOpen ? (
+                    <Text bold underline>
+                      {name}
+                    </Text>
+                  ) : (
+                    name
+                  )}
+                </Button>
+              </Box>
+              <Box flexShrink={0}>
+                <Text
+                  {...(s.missing.length || st === 'quarantined' || st === 'unhealthy'
+                    ? color(tone ?? WARN)
+                    : { dimColor: true })}
+                >
+                  {s.missing.length
+                    ? 'needs secret'
+                    : st === 'quarantined' || st === 'unhealthy'
+                      ? st
+                      : plural(s.tool_count, 'tool')}
+                </Text>
+              </Box>
+            </Box>
+          );
+        })}
+      </Box>
+    );
+  // A wide pane has room for a row on one line: the facts beside the state.
+  const isWide = columns >= 90;
+  const nameWidth = Math.min(28, Math.max(10, ...servers.map((s) => cols(s.name) + 3)));
   return (
     <Box flexDirection="column" gap={1}>
       <Text wrap="truncate">
@@ -1049,10 +1215,15 @@ function Servers({
             s.description,
           ].filter(Boolean);
           const tone = s.kept ? undefined : TONE[st];
+          const factText = (
+            <Text dimColor wrap="truncate">
+              {fitFacts(facts, Math.max(8, isWide ? columns - nameWidth - 16 : columns - 2))}
+            </Text>
+          );
           return (
             <Box key={`row:${s.name}`} flexDirection="column">
               <Box columnGap={1}>
-                <Box flexShrink={1}>
+                <Box flexShrink={1} {...(isWide ? { width: nameWidth } : {})}>
                   <Button
                     key={`open:${s.name}`}
                     label={`${MARK[st]} ${clip(s.name, Math.max(8, columns - cols(st) - 3))}`}
@@ -1065,19 +1236,128 @@ function Servers({
                 </Box>
                 <Box flexShrink={0}>
                   <Text {...color(tone)} {...(tone ? {} : { dimColor: true })}>
-                    {st}
+                    {isWide ? st.padEnd(12) : st}
                   </Text>
                 </Box>
+                {isWide && <Box flexShrink={1}>{factText}</Box>}
               </Box>
-              <Box paddingLeft={2}>
-                <Text dimColor wrap="truncate">
-                  {fitFacts(facts, Math.max(8, columns - 2))}
-                </Text>
-              </Box>
+              {!isWide && <Box paddingLeft={2}>{factText}</Box>}
             </Box>
           );
         })}
       </Box>
+    </Box>
+  );
+}
+
+/** The server list's width beside the detail (desktop, wide). */
+const listWidth = (columns: number) => Math.min(34, Math.floor(columns * 0.36));
+
+/** What the servers come to, in one count each. */
+function totals(snap: AgentDiscoverSnapshot) {
+  const servers = snap.servers;
+  return {
+    servers: servers.length,
+    enabled: servers.filter((s) => s.enabled && !s.quarantined).length,
+    tools: servers.reduce((n, s) => n + s.tool_count, 0),
+    errors: servers.reduce((n, s) => n + s.error_count, 0),
+    review: snap.attention.length + servers.filter((s) => s.missing.length).length,
+  };
+}
+
+/** Desktop's header: one tile a figure, a red or amber one only when it needs a look. */
+function Stats({ el, snap }: { el: El; snap: AgentDiscoverSnapshot }) {
+  const { Box, Text } = el;
+  if (!snap.isUp) return null;
+  const t = totals(snap);
+  const tiles: [string, string, string | undefined][] = [
+    ['Servers', String(t.servers), undefined],
+    ['Enabled', `${t.enabled}/${t.servers}`, t.enabled ? OK : undefined],
+    ['Tools', String(t.tools), undefined],
+    ['Errors', String(t.errors), t.errors ? BAD : undefined],
+    ...(t.review ? [['To review', String(t.review), WARN] as [string, string, string]] : []),
+  ];
+  return (
+    <Box flexWrap="wrap" columnGap={1} rowGap={1}>
+      {tiles.map(([label, figure, tone]) => (
+        <Box
+          key={`stat:${label}`}
+          flexDirection="column"
+          borderStyle="round"
+          {...(tone ? { borderColor: tone } : {})}
+          paddingX={1}
+          minWidth={11}
+        >
+          <Text size="title" weight="semibold" tabular {...color(tone)}>
+            {figure}
+          </Text>
+          <Text size="caption" dimColor>
+            {label}
+          </Text>
+        </Box>
+      ))}
+    </Box>
+  );
+}
+
+/** Desktop, no server open: the tools each server brings and its errors, and what to review. */
+function Overview({ el, snap }: { el: El; snap: AgentDiscoverSnapshot }) {
+  const { Box, Text, Svg } = el;
+  const servers = sortServers(snap.servers);
+  return (
+    <Box flexDirection="column" gap={1}>
+      <Heading el={el} title="Tools per server" aside="errors in red" />
+      {Svg ? (
+        <Svg
+          source={barChart(
+            servers.map((s) => ({ label: s.name, value: s.tool_count, bad: s.error_count })),
+            'tools',
+          )}
+          alt={`Tools per server: ${servers.map((s) => `${s.name} ${s.tool_count}`).join(', ')}`}
+        />
+      ) : null}
+      {snap.attention.map((name) => (
+        <Text key={`review:${name}`} color={WARN}>
+          ! {name}{' '}
+          {snap.servers.find((s) => s.name === name)?.quarantined
+            ? 'changed its tools: open it to review them'
+            : 'fails its health check'}
+        </Text>
+      ))}
+      <Text dimColor>Open a server for its health, tools and configuration.</Text>
+    </Box>
+  );
+}
+
+/** A minimized pane (desktop widget): servers in use, tools, errors, what needs a look. */
+export function Glance({ el, snap }: { el: El; snap: AgentDiscoverSnapshot }) {
+  const { Box, Text } = el;
+  if (!snap.isUp)
+    return (
+      <Box flexDirection="column">
+        <Text weight="semibold">MCP servers</Text>
+        <Text color={BAD}>agent-discover is not reachable</Text>
+      </Box>
+    );
+  const t = totals(snap);
+  return (
+    <Box flexDirection="column">
+      <Text weight="semibold">MCP servers</Text>
+      <Text>
+        <Text color={t.enabled ? OK : undefined} weight="semibold" size="heading" tabular>
+          {t.enabled}/{t.servers}
+        </Text>
+        <Text dimColor> enabled · {plural(t.tools, 'tool')}</Text>
+      </Text>
+      {t.errors > 0 && <Text color={BAD}>{plural(t.errors, 'error')}</Text>}
+      {snap.attention.map((name) => (
+        <Text key={`glance:${name}`} color={WARN} wrap="truncate">
+          ! {name} needs a look
+        </Text>
+      ))}
+      {snap.elicitations.length > 0 && (
+        <Text color={WARN}>{snap.elicitations[0]!.server} asks a question</Text>
+      )}
     </Box>
   );
 }
@@ -1090,13 +1370,29 @@ type DetailProps = ViewProps & {
   /** The daemon's port when it is not the default, for the commands the pane shows. */
   port: string | null;
   columns: number;
+  /** The part shown (desktop), or null for all of it in one column (terminal). */
+  section: AgentDiscoverSection | null;
+  /** Drawn beside the server list (a wide desktop pane): closes instead of going back. */
+  isBeside: boolean;
 };
 
 /** The label column of a Fact (11) and the gap beside it. */
 const FACT_INDENT = 12;
 
-function Detail({ el, on, fields, d, tool, confirm, editing, port, columns }: DetailProps) {
-  const { Box, Text, Button, Input, Link } = el;
+function Detail({
+  el,
+  on,
+  fields,
+  d,
+  tool,
+  confirm,
+  editing,
+  port,
+  columns,
+  section,
+  isBeside,
+}: DetailProps) {
+  const { Box, Text, Button, Input, Link, Svg } = el;
   const st = state(d);
   const pkg = d.package_name
     ? `${d.package_name}${d.package_version ? `@${d.package_version}` : ''}`
@@ -1129,10 +1425,18 @@ function Detail({ el, on, fields, d, tool, confirm, editing, port, columns }: De
   );
   const isAsked = confirm === `uninstall:${d.name}`;
 
-  return (
-    <Box flexDirection="column" gap={1}>
+  // Beside the list (desktop) the detail is a panel the list stays next to: it closes.
+  const back = isBeside ? (
+    <Box justifyContent="flex-end">
+      <Button key="back" label="Close" role="dismiss" dimColor onPress={() => on.go('servers')} />
+    </Box>
+  ) : (
+    <Back el={el} k="back" label="Servers" onPress={() => on.go('servers')} />
+  );
+  const head = (
+    <Box key="d-head" flexDirection="column" gap={1}>
       <Box flexDirection="column">
-        <Back el={el} k="back" label="Servers" onPress={() => on.go('servers')} />
+        {back}
         <Text wrap="truncate">
           <Text bold>{d.name}</Text>
           <Text {...color(TONE[st])}>
@@ -1230,7 +1534,10 @@ function Detail({ el, on, fields, d, tool, confirm, editing, port, columns }: De
           </Box>
         </Box>
       )}
-
+    </Box>
+  );
+  const facts = (
+    <Box key="d-facts" flexDirection="column" gap={1}>
       <Box flexDirection="column">
         {d.command && (
           <Fact el={el} label="Runs">
@@ -1314,7 +1621,23 @@ function Detail({ el, on, fields, d, tool, confirm, editing, port, columns }: De
           )}
         </Box>
       )}
-
+    </Box>
+  );
+  const usedTools = d.metrics.filter((m) => m.calls > 0);
+  const tools = (
+    <Box key="d-tools" flexDirection="column" gap={1}>
+      {Svg && usedTools.length > 0 && (
+        <Box flexDirection="column">
+          <Heading el={el} title="Calls per tool" aside={usage} />
+          <Svg
+            source={barChart(
+              usedTools.map((m) => ({ label: m.tool, value: m.calls, bad: m.errors })),
+              'calls',
+            )}
+            alt={`Calls per tool: ${usedTools.map((m) => `${m.tool} ${m.calls} (${m.errors} failed)`).join(', ')}`}
+          />
+        </Box>
+      )}
       <Box flexDirection="column">
         <Heading el={el} title="Tools" aside={String(d.tools.length)} />
         {d.tools.length === 0 && <Text dimColor>Not indexed yet: Re-index lists them.</Text>}
@@ -1368,95 +1691,122 @@ function Detail({ el, on, fields, d, tool, confirm, editing, port, columns }: De
           );
         })}
       </Box>
-
-      <Box flexDirection="column">
-        <Heading el={el} title="Configuration" aside="(values are never shown)" />
-        {d.config.length === 0 && <Text dimColor>No env vars, headers or secrets.</Text>}
-        {d.config.map((c) => (
-          <Box key={`cfg:${c.kind}:${c.key}`} flexDirection="column">
-            <Box flexWrap="wrap" columnGap={1}>
-              <Text wrap="truncate">
-                <Text bold>{c.key}</Text>
-                <Text dimColor> {c.kind} · </Text>
-                <Text {...color(SOURCE_TONE[c.source])}>{SOURCE[c.source]}</Text>
-              </Text>
-              {c.source === 'secret' && (
-                <Button
-                  key={`secedit:${c.key}`}
-                  label="Replace"
-                  dimColor
-                  onPress={() => on.editSecret(c.key)}
-                />
-              )}
-              {c.source === 'value' && (
-                <Button
-                  key={`secmove:${c.key}`}
-                  label="Store as secret"
-                  dimColor
-                  onPress={() => on.moveSecret(d.name, c.key)}
-                />
-              )}
-              {c.source === 'secret' && confirm !== `delete-secret:${c.key}` && (
-                <Button
-                  key={`secdel:${c.key}`}
-                  label="Delete"
-                  dimColor
-                  onPress={() => on.askDeleteSecret(c.key)}
-                />
-              )}
-            </Box>
-            {confirm === `delete-secret:${c.key}` && (
-              <Box flexDirection="column" borderStyle="round" borderColor={BAD} paddingX={1}>
-                <Text color={BAD}>
-                  Delete the secret {c.key}? {d.name} gets no value for it from then on.
-                </Text>
-                <Box columnGap={1}>
-                  <Button
-                    key={`secdel-no:${c.key}`}
-                    label="Keep it"
-                    variant="primary"
-                    onPress={on.cancel}
-                  />
-                  <Button
-                    key={`secdel-yes:${c.key}`}
-                    label={`Delete ${c.key}`}
-                    onPress={() => on.deleteSecret(d.name, c.key)}
-                  />
-                </Box>
-              </Box>
+    </Box>
+  );
+  const config = (
+    <Box key="d-config" flexDirection="column">
+      <Heading el={el} title="Configuration" aside="(values are never shown)" />
+      {d.config.length === 0 && <Text dimColor>No env vars, headers or secrets.</Text>}
+      {d.config.map((c) => (
+        <Box key={`cfg:${c.kind}:${c.key}`} flexDirection="column">
+          <Box flexWrap="wrap" columnGap={1}>
+            <Text wrap="truncate">
+              <Text bold>{c.key}</Text>
+              <Text dimColor> {c.kind} · </Text>
+              <Text {...color(SOURCE_TONE[c.source])}>{SOURCE[c.source]}</Text>
+            </Text>
+            {c.source === 'secret' && (
+              <Button
+                key={`secedit:${c.key}`}
+                label="Replace"
+                dimColor
+                onPress={() => on.editSecret(c.key)}
+              />
+            )}
+            {c.source === 'value' && (
+              <Button
+                key={`secmove:${c.key}`}
+                label="Store as secret"
+                dimColor
+                onPress={() => on.moveSecret(d.name, c.key)}
+              />
+            )}
+            {c.source === 'secret' && confirm !== `delete-secret:${c.key}` && (
+              <Button
+                key={`secdel:${c.key}`}
+                label="Delete"
+                dimColor
+                onPress={() => on.askDeleteSecret(c.key)}
+              />
             )}
           </Box>
-        ))}
-        {[
-          ...missing.map((c) => c.key),
-          ...(editing && !missing.some((c) => c.key === editing) ? [editing] : []),
-        ].map((key) => (
-          <SecretCommand
-            key={`seccmd:${key}`}
-            el={el}
-            on={on}
-            isNew={!d.config.some((c) => c.key === key)}
-            server={d.name}
-            secret={key}
-            port={port}
-            why={`${key}: run this in a terminal; it asks for the value there, never shown`}
-          />
-        ))}
-        {editing && (
-          <Button key="secedit-cancel" label="Done" dimColor onPress={() => on.editSecret(null)} />
-        )}
-        {Input && !editing && (
-          <Input
-            key={textKey('secadd', fields.gen)}
-            label="+ Secret"
-            placeholder="KEY_NAME: shows the command that sets it"
-            value={fields.seeds.secadd ?? ''}
-            submitLabel="next"
-            onInput={(v) => on.typing('secadd', v)}
-            onSubmit={on.addSecret}
-          />
-        )}
-      </Box>
+          {confirm === `delete-secret:${c.key}` && (
+            <Box flexDirection="column" borderStyle="round" borderColor={BAD} paddingX={1}>
+              <Text color={BAD}>
+                Delete the secret {c.key}? {d.name} gets no value for it from then on.
+              </Text>
+              <Box columnGap={1}>
+                <Button
+                  key={`secdel-no:${c.key}`}
+                  label="Keep it"
+                  variant="primary"
+                  onPress={on.cancel}
+                />
+                <Button
+                  key={`secdel-yes:${c.key}`}
+                  label={`Delete ${c.key}`}
+                  onPress={() => on.deleteSecret(d.name, c.key)}
+                />
+              </Box>
+            </Box>
+          )}
+        </Box>
+      ))}
+      {[
+        ...missing.map((c) => c.key),
+        ...(editing && !missing.some((c) => c.key === editing) ? [editing] : []),
+      ].map((key) => (
+        <SecretCommand
+          key={`seccmd:${key}`}
+          el={el}
+          on={on}
+          isNew={!d.config.some((c) => c.key === key)}
+          server={d.name}
+          secret={key}
+          port={port}
+          why={`${key}: run this in a terminal; it asks for the value there, never shown`}
+        />
+      ))}
+      {editing && (
+        <Button key="secedit-cancel" label="Done" dimColor onPress={() => on.editSecret(null)} />
+      )}
+      {Input && !editing && (
+        <Input
+          key={textKey('secadd', fields.gen)}
+          label="+ Secret"
+          placeholder="KEY_NAME: shows the command that sets it"
+          value={fields.seeds.secadd ?? ''}
+          submitLabel="next"
+          onInput={(v) => on.typing('secadd', v)}
+          onSubmit={on.addSecret}
+        />
+      )}
+    </Box>
+  );
+  const parts: [AgentDiscoverSection, string][] = [
+    ['overview', 'Overview'],
+    ['tools', `Tools ${d.tools.length}`],
+    ['config', `Config ${d.config.length}`],
+  ];
+
+  return (
+    <Box flexDirection="column" gap={1}>
+      {head}
+      {section === null
+        ? [facts, tools, config]
+        : [
+            <Box key="d-parts" flexWrap="wrap" columnGap={1}>
+              {parts.map(([part, label]) => (
+                <Button
+                  key={`section:${part}`}
+                  label={label}
+                  {...(part === section ? { variant: 'primary' as const } : { dimColor: true })}
+                  onPress={() => on.section(part)}
+                />
+              ))}
+            </Box>,
+            section === 'overview' ? facts : section === 'tools' ? tools : config,
+          ]}
     </Box>
   );
 }
@@ -1724,7 +2074,12 @@ function Plan({
 }
 
 function Logs({ el, on, logs }: ViewProps & { logs: AgentDiscoverLogs | null }) {
-  const { Box, Text, Button, Progress } = el;
+  const { Box, Text, Button, Progress, Svg } = el;
+  const byServer = new Map<string, { value: number; bad: number }>();
+  for (const e of logs?.entries ?? []) {
+    const n = byServer.get(e.server) ?? { value: 0, bad: 0 };
+    byServer.set(e.server, { value: n.value + 1, bad: n.bad + (e.error ? 1 : 0) });
+  }
   const callWidth = Math.max(
     0,
     ...(logs?.entries ?? []).map((e) => e.server.length + e.tool.length + 1),
@@ -1739,6 +2094,15 @@ function Logs({ el, on, logs }: ViewProps & { logs: AgentDiscoverLogs | null }) 
         />
         <Button key="logs-reload" label="Reload" plain dimColor onPress={on.reloadLogs} />
       </Box>
+      {Svg && byServer.size > 0 && (
+        <Svg
+          source={barChart(
+            [...byServer].map(([label, n]) => ({ label, ...n })),
+            'calls',
+          )}
+          alt={`Recent calls per server: ${[...byServer].map(([k, n]) => `${k} ${n.value} (${n.bad} failed)`).join(', ')}`}
+        />
+      )}
       <Box flexDirection="column">
         {!logs && <Progress label="Recent calls" valueText="loading…" />}
         {logs?.entries.length === 0 && (

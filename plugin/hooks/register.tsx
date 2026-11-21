@@ -15,6 +15,7 @@ import type {
   AgentDiscoverField,
   AgentDiscoverPlan,
   AgentDiscoverRoute,
+  AgentDiscoverSection,
   AgentDiscoverServer,
   AgentDiscoverSnapshot,
   AgentDiscoverTab,
@@ -80,6 +81,7 @@ const rev = atom({ plugin: 'agent-discover', key: 'rev' } as const, 0);
 const order = atom({ plugin: 'agent-discover', key: 'order' } as const, []);
 const gen = atom({ plugin: 'agent-discover', key: 'gen' } as const, 0);
 const seeds = atom({ plugin: 'agent-discover', key: 'seeds' } as const, {});
+const section = atom({ plugin: 'agent-discover', key: 'section' } as const, 'overview');
 
 // REST bodies are daemon JSON; read defensively, never trusted for shape.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -1112,6 +1114,7 @@ async function go(
   // A detail opens loading, never with what it showed the last time it was open.
   if (server !== (await read($, detail))?.name) await update($, tool, () => null);
   if (server !== null) await update($, detail, () => null);
+  if (server !== from) await update($, section, () => 'overview');
   await update($, route, () => ({ tab, server }));
   await viewChanged($);
   opening = null;
@@ -1385,6 +1388,7 @@ function actions($: EngineInterface): Actions {
         });
         await afterSecret(key);
       })(),
+    section: (to) => void update($, section, () => to),
     toggleTool: (name, toolName) =>
       void (async () => {
         const open = await read($, tool);
@@ -1641,6 +1645,8 @@ async function navigate($: EngineInterface, key: string): Promise<boolean> {
     on.toggleTool(d.name, arg);
   } else if (key === 'back' || key === 'empty-browse') on.go(key === 'back' ? 'servers' : 'browse');
   else if (key === 'plan-back') on.cancelPlan();
+  else if (kind === 'section' && SECTIONS.includes(arg as AgentDiscoverSection))
+    on.section(arg as AgentDiscoverSection);
   else if (kind === 'refresh' || key === 'retry') on.refresh();
   else if (key === 'logs-reload') on.reloadLogs();
   else if (key === 'audit-reload') on.reloadAudit();
@@ -1649,6 +1655,7 @@ async function navigate($: EngineInterface, key: string): Promise<boolean> {
 }
 
 const TAB_KEYS: AgentDiscoverTab[] = ['servers', 'browse', 'logs', 'audit'];
+const SECTIONS: AgentDiscoverSection[] = ['overview', 'tools', 'config'];
 
 export const register: Register = (on) => {
   let ticks = 0;
@@ -1785,6 +1792,9 @@ export const register: Register = (on) => {
         audit={await read($, audit)}
         busy={await read($, busy)}
         notice={await read($, notice)}
+        surface={e.surface}
+        placement={e.props.placement}
+        section={await read($, section)}
         isFocused={e.props.isFocused}
         focused={await read($, focused)}
         columns={e.props.bodyColumns}

@@ -495,6 +495,9 @@ export class ClaudeTerm {
   /** `/discover [args]` typed into the prompt (slash commands make no model call). */
   async discover(args = ''): Promise<void> {
     await this.type(`/discover${args ? ` ${args}` : ''}`);
+    // Enter before the typeahead has matched the command sends the text to the model instead.
+    const deadline = Date.now() + 5_000;
+    while (Date.now() < deadline && !/Manage MCP servers/.test(this.screen())) await sleep(100);
     await sleep(300);
     await this.key('ENTER');
   }

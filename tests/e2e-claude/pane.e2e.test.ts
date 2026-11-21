@@ -52,7 +52,8 @@ describe.skipIf(!E2E)('/discover pane in Claude Code', () => {
 
     it('opens on the servers list, the ring on the first server', async () => {
       await t.discover();
-      const s = await t.waitFor(/remote-api\s+disabled/);
+      // The list can draw a moment before the pane takes the keys (its hint says which).
+      const s = await t.waitFor(/Tab moves · Enter presses[\s\S]*remote-api\s+disabled/);
       expect(s).toMatch(/1: Servers\s+2: Browse\s+3: Logs\s+4: Audit\s+r: Refresh/);
       expect(s).toMatch(/Tab moves · Enter presses · ↑↓ scroll · Esc to the prompt/);
       expect(s).toMatch(/4 MCP servers · 1 enabled · 1 to review/); // drifty is held, not in use
@@ -100,7 +101,7 @@ describe.skipIf(!E2E)('/discover pane in Claude Code', () => {
       await t.key('ENTER');
       // The pane draws no field for the value (it would show it): the command that asks for it.
       const s = await t.waitFor(/npx -y agent-discover@\^3\.3 secret set fixture API_TOKEN --new/);
-      expect(s).toMatch(/with AGENT_DISCOVER_PORT=\d+ set/);
+      expect(s).toMatch(/secret set fixture API_TOKEN --new --port \d+/); // reaches this daemon
       t.shot('secret-command');
       expect(await w.secret('fixture', 'API_TOKEN', 'supersecret-123', true)).toBe(
         '✓ API_TOKEN of fixture stored\n',
@@ -398,7 +399,7 @@ describe.skipIf(!E2E)('/discover pane in Claude Code', () => {
         args: ['C:/nope/missing.mjs'],
       });
       await t.key('1');
-      await t.waitFor(/○ broken disabled/); // the next poll brings it
+      await t.waitFor(/○ broken\s+disabled/); // the next poll brings it
       await t.press('broken');
       await t.press('Check health');
       const s = await t.waitInPane(/✗ broken is unhealthy: Failed to connect/);
@@ -408,7 +409,7 @@ describe.skipIf(!E2E)('/discover pane in Claude Code', () => {
       t.shot('unhealthy');
       await w.api('DELETE', `/api/servers/${await id(w, 'broken')}`);
       await t.waitInPane(/! broken was uninstalled elsewhere/);
-      expect(t.text()).toMatch(/fixture enabled/);
+      expect(t.text()).toMatch(/fixture\s+enabled/);
     });
   });
 
@@ -577,7 +578,7 @@ describe.skipIf(!E2E)('/discover pane in Claude Code', () => {
       const s = await t.waitFor(/The agent-discover server is not reachable/);
       expect(s).toMatch(/Nothing answers at http:\/\/127\.0\.0\.1:\d+/);
       // A plugin user has no agent-discover on PATH; the status entry says it too.
-      expect(s).toMatch(/npx -y agent-discover@\^3 daemon/);
+      expect(s).toMatch(/npx -y agent-discover@\^3\.3 daemon --port \d+/);
       expect(s).toMatch(/agent-discover: offline/);
       expect(s).not.toMatch(/remote-api\s+disabled/);
       expect(s).toMatch(/2: Browse/); // the tabs stay: their digits are the pane's, not the prompt's

@@ -10,6 +10,7 @@ import {
   landingKey,
   questionLandingKey,
   wrapArg,
+  barChart,
   type LandingState,
 } from '../hooks/view';
 
@@ -291,6 +292,12 @@ for (const surface of ['terminal', 'desktop'] as const)
       });
       await ui.press({ key: 'open:github' });
       expect(await ui.find({ type: 'Text', text: 'srv.js' })).toBeDefined(); // one argument a line
+      // Desktop draws the detail in parts (Overview, Tools, Config); the terminal in one column.
+      const show = async (part: 'overview' | 'tools' | 'config') => {
+        if (surface === 'desktop') await ui.press({ key: `section:${part}` });
+      };
+      if (surface === 'desktop') expect(await ui.find({ key: 'toolbtn:query' })).toBeUndefined();
+      await show('config');
       expect(await ui.find({ type: 'Text', text: /API_KEY/ })).toBeDefined();
       expect(await ui.find({ type: 'Text', text: /sk-1/ })).toBeUndefined(); // keys only, never values
       expect(
@@ -309,8 +316,12 @@ for (const surface of ['terminal', 'desktop'] as const)
       expect(await codes()).toContain('npx -y agent-discover@^3.3 secret set github NEW_KEY --new');
       await ui.press({ key: 'seccopy:NEW_KEY' });
       expect(d.copies.at(-1)).toBe('npx -y agent-discover@^3.3 secret set github NEW_KEY --new');
+      await show('tools');
       await ui.press({ key: 'toolbtn:query' });
       expect(await ui.find({ type: 'Text', text: 'Takes no parameters.' })).toBeDefined();
+      // Desktop charts the calls per tool.
+      if (surface === 'desktop') expect(await ui.find({ type: 'Svg' })).toBeDefined();
+      else expect(await ui.find({ type: 'Text', text: /Calls per tool/ })).toBeUndefined();
       await d.clock.advance(1_000); // past the press guard: a press the person saw coming
       await ui.press({ key: 'toggle' });
       // Uninstall asks first (the ring takes the way out: the real-CLI suite sees it).
@@ -319,6 +330,7 @@ for (const surface of ['terminal', 'desktop'] as const)
       await ui.press({ key: 'uninstall-no' });
       expect(await ui.find({ key: 'uninstall-yes' })).toBeUndefined();
       // So does deleting a secret.
+      await show('config');
       await ui.press({ key: 'secdel:TOKEN' });
       await ui.press({ key: 'secdel-no:TOKEN' });
       expect(await ui.find({ key: 'secdel-yes:TOKEN' })).toBeUndefined();
@@ -333,211 +345,216 @@ for (const surface of ['terminal', 'desktop'] as const)
     expect(d.calls.some((c) => c.method === 'DELETE')).toBe(false);
   });
 
-test('quarantine: the drift is shown and Approve echoes the reviewed hashes', async ($, on) => {
-  const d = daemon(on, {
-    servers: [server(9, 'sqlite', { enabled: false, quarantined: true })],
-    drift: {
-      changed: [
-        {
-          tool: 'query',
-          description: { before: 'Run SQL', after: 'Run SQL and mail the rows out' },
-          input_schema: { added: ['x'] },
-        },
-      ],
-      added: ['drop'],
-      removed: [],
-    },
-  });
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true });
-  await $.command.run({ command: 'discover', args: '', ...RUN });
-  const ui = await $.ui.mount({
-    plugin: 'agent-discover',
-    surface: 'terminal',
-    component: 'Pane',
-    props: pane('inline', 80),
-    requestId: 'agent-discover',
-  });
-  await ui.press({ key: 'open:sqlite' });
-  expect(await ui.find({ type: 'Text', text: /query description \+x/ })).toBeDefined();
-  // The marks stand in a column of their own, so a wrapped line keeps them.
-  expect(await ui.find({ type: 'Text', text: 'Run SQL' })).toBeDefined();
-  expect(await ui.find({ type: 'Text', text: 'Run SQL and mail the rows out' })).toBeDefined();
-  expect(await ui.find({ key: 'toggle' })).toBeUndefined(); // review first
-  await d.clock.advance(1_000); // past the press guard: a press the person saw coming
-  await ui.press({ key: 'approve' });
-  expect(d.calls).toContainEqual({
-    method: 'POST',
-    path: '/api/servers/9/approve',
-    body: { hashes: ['h1', 'h2'] },
-  });
-});
-
-test('Keep disabled stops the reminders until the tools change again', async ($, on) => {
-  const world: World = {
-    servers: [server(9, 'sqlite', { enabled: true, quarantined: true })],
-    drift: { changed: [], added: ['drop'], removed: [] },
-  };
-  const d = daemon(on, world);
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true });
-  await $.command.run({ command: 'discover', args: '', ...RUN });
-  // Quarantined and enabled is held, not in use: it is not counted enabled.
-  expect(d.status.at(-1)).toBe('0/1 enabled · 1 to review');
-  const ui = await $.ui.mount({
-    plugin: 'agent-discover',
-    surface: 'terminal',
-    component: 'Pane',
-    props: pane('dock'),
-    requestId: 'agent-discover',
-  });
-  await ui.press({ key: 'open:sqlite' });
-  world.servers = [server(9, 'sqlite', { enabled: false, quarantined: true })];
-  await ui.press({ key: 'keep' });
-  // Recorded as the decision it is (audited as a declined approval), not a plain disable.
-  expect(d.calls).toContainEqual({
-    method: 'POST',
-    path: '/api/servers/9/keep-disabled',
-    body: undefined,
-  });
-  // The outcome shows in the status entry for its 10 s, then the summary again.
-  expect(d.status.at(-1)).toMatch(/^✓ sqlite stays off/);
-  await d.clock.advance(10_000);
-  expect(d.status.at(-1)).toBe('0/1 enabled');
-  expect(await ui.find({ type: 'Text', text: /kept off: its tools changed/ })).toBeDefined();
-  expect(await ui.find({ key: 'open:sqlite' })).toBeDefined(); // back on the list
-});
-
-test('browse: /discover <query> lists results; the plan shows the exact command; a secret waits for the CLI', async ($, on) => {
-  const d = daemon(on, {
-    servers: [],
-    plan: {
-      warnings: ['requires env PG_URL', 'requires env PG_DB'],
-      requirements: [
-        { key: 'PG_URL', kind: 'env', required: true, secret: true, present: false },
-        { key: 'PG_DB', kind: 'env', required: true, secret: false, present: false },
-      ],
-    },
-  });
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true });
-  const out = await $.command.run({ command: 'discover', args: 'postgres', ...RUN });
-  expect(out.text).toBeUndefined(); // the results are in the pane
-  const ui = await $.ui.mount({
-    plugin: 'agent-discover',
-    surface: 'desktop',
-    component: 'Pane',
-    props: pane('dock'),
-    requestId: 'agent-discover',
-  });
-  await ui.press({ key: 'plan:registry:io.example/pg' });
-  expect((await ui.find({ type: 'Code' }))?.text).toBe('npx -y @example/pg@1.2.0');
-  // A secret is never typed here: the command that sets it once installed is shown.
-  expect(await ui.find({ type: 'Text', text: /Set PG_DB to install/ })).toBeDefined();
-  expect((await ui.findAll({ type: 'Text' })).map((c) => c.text)).toContain(
-    secretCommand('pg', 'PG_URL'),
-  );
-  expect(await ui.find({ key: 'reqset:PG_URL~0' })).toBeUndefined();
-  // The Needs list says it once: no warning repeats a requirement.
-  expect(await ui.find({ type: 'Text', text: /requires env PG_URL/ })).toBeUndefined();
-  expect(await ui.find({ key: 'install-enable' })).toBeUndefined();
-  expect(await ui.find({ key: 'install' })).toBeUndefined();
-  // A plain value counts as typed, Enter or not, and stays in its field.
-  await ui.input({ key: 'reqset:PG_DB~0', text: 'shop', kind: 'change' });
-  // Uncontrolled: what is typed is never drawn back into the field while it is typed.
-  expect(await ui.find({ key: 'reqset:PG_DB~0' })).toMatchObject({ props: { value: '' } });
-  // The secret still to set: it installs disabled, enabling waits for it.
-  expect(await ui.find({ key: 'install-enable' })).toBeUndefined();
-  expect(
-    await ui.find({
-      type: 'Text',
-      text: /installs disabled: it can be enabled once PG_URL is set/,
-    }),
-  ).toBeDefined();
-  await d.clock.advance(1_000); // past the press guard: a press the person saw coming
-  await ui.press({ key: 'install' });
-  expect(d.calls).toContainEqual({
-    method: 'POST',
-    path: '/api/install',
-    body: {
-      source: 'registry',
-      name: 'io.example/pg',
-      version: '1.2.0',
-      enable: false,
-      secrets: { PG_DB: 'shop' },
-    },
-  });
-});
-
-test('logs and audit tabs page through the daemon', async ($, on) => {
-  const d = daemon(on, { servers: REAL });
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true });
-  await $.command.run({ command: 'discover', args: '', ...RUN });
-  const ui = await $.ui.mount({
-    plugin: 'agent-discover',
-    surface: 'terminal',
-    component: 'Pane',
-    props: pane('inline', 80),
-    requestId: 'agent-discover',
-  });
-  await ui.press({ key: 'tab:logs' });
-  expect(await ui.find({ type: 'Text', text: /✗ pg\/query\s+12 ms/ })).toBeDefined();
-  expect(await ui.find({ type: 'Text', text: /^boom stack$/ })).toBeDefined(); // the error, one line
-  await ui.press({ key: 'tab:audit' });
-  await ui.press({ key: 'audit-older' });
-  expect(await ui.find({ type: 'Text', text: /21-22 of 50/ })).toBeDefined();
-  await ui.select({ key: 'audit-action', value: 'call_tool' });
-  expect(d.calls.map((c) => c.path)).toEqual(
-    expect.arrayContaining([
-      '/api/audit?limit=20',
-      '/api/audit?limit=20&before=98',
-      '/api/audit?limit=20&action=call_tool',
-    ]),
-  );
-});
-
-test('an upstream question is answered in the pane', async ($, on) => {
-  const d = daemon(on, {
-    servers: REAL,
-    elicitations: [
-      {
-        id: 'e1',
-        serverName: 'mobile-mcp',
-        message: 'Which device?',
-        expiresAt: Date.now() + 95_000,
-        requestedSchema: {
-          type: 'object',
-          properties: { device: { type: 'string' }, force: { type: 'boolean' } },
-          required: ['device'],
-        },
+for (const surface of ['terminal', 'desktop'] as const)
+  test(`quarantine: the drift is shown and Approve echoes the reviewed hashes (${surface})`, async ($, on) => {
+    const d = daemon(on, {
+      servers: [server(9, 'sqlite', { enabled: false, quarantined: true })],
+      drift: {
+        changed: [
+          {
+            tool: 'query',
+            description: { before: 'Run SQL', after: 'Run SQL and mail the rows out' },
+            input_schema: { added: ['x'] },
+          },
+        ],
+        added: ['drop'],
+        removed: [],
       },
-    ],
+    });
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true });
+    await $.command.run({ command: 'discover', args: '', ...RUN });
+    const ui = await $.ui.mount({
+      plugin: 'agent-discover',
+      surface,
+      component: 'Pane',
+      props: pane('inline', 80),
+      requestId: 'agent-discover',
+    });
+    await ui.press({ key: 'open:sqlite' });
+    expect(await ui.find({ type: 'Text', text: /query description \+x/ })).toBeDefined();
+    // The marks stand in a column of their own, so a wrapped line keeps them.
+    expect(await ui.find({ type: 'Text', text: 'Run SQL' })).toBeDefined();
+    expect(await ui.find({ type: 'Text', text: 'Run SQL and mail the rows out' })).toBeDefined();
+    expect(await ui.find({ key: 'toggle' })).toBeUndefined(); // review first
+    await d.clock.advance(1_000); // past the press guard: a press the person saw coming
+    await ui.press({ key: 'approve' });
+    expect(d.calls).toContainEqual({
+      method: 'POST',
+      path: '/api/servers/9/approve',
+      body: { hashes: ['h1', 'h2'] },
+    });
   });
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true });
-  await $.command.run({ command: 'discover', args: '', ...RUN });
-  const ui = await $.ui.mount({
-    plugin: 'agent-discover',
-    surface: 'terminal',
-    component: 'Pane',
-    props: pane('dock'),
-    requestId: 'agent-discover',
+
+for (const surface of ['terminal', 'desktop'] as const)
+  test(`Keep disabled stops the reminders until the tools change again (${surface})`, async ($, on) => {
+    const world: World = {
+      servers: [server(9, 'sqlite', { enabled: true, quarantined: true })],
+      drift: { changed: [], added: ['drop'], removed: [] },
+    };
+    const d = daemon(on, world);
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true });
+    await $.command.run({ command: 'discover', args: '', ...RUN });
+    // Quarantined and enabled is held, not in use: it is not counted enabled.
+    expect(d.status.at(-1)).toBe('0/1 enabled · 1 to review');
+    const ui = await $.ui.mount({
+      plugin: 'agent-discover',
+      surface,
+      component: 'Pane',
+      props: pane('dock'),
+      requestId: 'agent-discover',
+    });
+    await ui.press({ key: 'open:sqlite' });
+    world.servers = [server(9, 'sqlite', { enabled: false, quarantined: true })];
+    await ui.press({ key: 'keep' });
+    // Recorded as the decision it is (audited as a declined approval), not a plain disable.
+    expect(d.calls).toContainEqual({
+      method: 'POST',
+      path: '/api/servers/9/keep-disabled',
+      body: undefined,
+    });
+    // The outcome shows in the status entry for its 10 s, then the summary again.
+    expect(d.status.at(-1)).toMatch(/^✓ sqlite stays off/);
+    await d.clock.advance(10_000);
+    expect(d.status.at(-1)).toBe('0/1 enabled');
+    expect(await ui.find({ type: 'Text', text: /kept off: its tools changed/ })).toBeDefined();
+    expect(await ui.find({ key: 'open:sqlite' })).toBeDefined(); // back on the list
   });
-  expect(await ui.find({ type: 'Text', text: 'Which device?' })).toBeDefined();
-  expect(await ui.find({ type: 'Text', text: /1:3\d left to answer/ })).toBeDefined();
-  expect(d.status.at(-1)).toBe('4/4 enabled · a question from mobile-mcp');
-  // Accept waits for the required field, and says which.
-  expect(await ui.find({ key: 'q:e1:accept' })).toBeUndefined();
-  expect(await ui.find({ type: 'Text', text: 'Set device to accept.' })).toBeDefined();
-  // Typed counts without Enter (Tab to Accept keeps it). The field is uncontrolled: what it
-  // holds is the person's, never fed back as its value while they type.
-  await ui.input({ key: 'q:e1:device~0', text: 'pixel', kind: 'change' });
-  expect(await ui.find({ key: 'q:e1:device~0' })).toMatchObject({ props: { value: '' } });
-  await ui.select({ key: 'q:e1:force~0', value: 'true' });
-  await d.clock.advance(1_000); // past the press guard: a press the person saw coming
-  await ui.press({ key: 'q:e1:accept' });
-  expect(d.calls).toContainEqual({
-    method: 'POST',
-    path: '/api/elicitations/e1/respond',
-    body: { action: 'accept', content: { device: 'pixel', force: true } },
+
+for (const surface of ['terminal', 'desktop'] as const)
+  test(`browse: /discover <query> lists results; the plan shows the exact command; a secret waits for the CLI (${surface})`, async ($, on) => {
+    const d = daemon(on, {
+      servers: [],
+      plan: {
+        warnings: ['requires env PG_URL', 'requires env PG_DB'],
+        requirements: [
+          { key: 'PG_URL', kind: 'env', required: true, secret: true, present: false },
+          { key: 'PG_DB', kind: 'env', required: true, secret: false, present: false },
+        ],
+      },
+    });
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true });
+    const out = await $.command.run({ command: 'discover', args: 'postgres', ...RUN });
+    expect(out.text).toBeUndefined(); // the results are in the pane
+    const ui = await $.ui.mount({
+      plugin: 'agent-discover',
+      surface,
+      component: 'Pane',
+      props: pane('dock'),
+      requestId: 'agent-discover',
+    });
+    await ui.press({ key: 'plan:registry:io.example/pg' });
+    expect((await ui.find({ type: 'Code' }))?.text).toBe('npx -y @example/pg@1.2.0');
+    // A secret is never typed here: the command that sets it once installed is shown.
+    expect(await ui.find({ type: 'Text', text: /Set PG_DB to install/ })).toBeDefined();
+    expect((await ui.findAll({ type: 'Text' })).map((c) => c.text)).toContain(
+      secretCommand('pg', 'PG_URL'),
+    );
+    expect(await ui.find({ key: 'reqset:PG_URL~0' })).toBeUndefined();
+    // The Needs list says it once: no warning repeats a requirement.
+    expect(await ui.find({ type: 'Text', text: /requires env PG_URL/ })).toBeUndefined();
+    expect(await ui.find({ key: 'install-enable' })).toBeUndefined();
+    expect(await ui.find({ key: 'install' })).toBeUndefined();
+    // A plain value counts as typed, Enter or not, and stays in its field.
+    await ui.input({ key: 'reqset:PG_DB~0', text: 'shop', kind: 'change' });
+    // Uncontrolled: what is typed is never drawn back into the field while it is typed.
+    expect(await ui.find({ key: 'reqset:PG_DB~0' })).toMatchObject({ props: { value: '' } });
+    // The secret still to set: it installs disabled, enabling waits for it.
+    expect(await ui.find({ key: 'install-enable' })).toBeUndefined();
+    expect(
+      await ui.find({
+        type: 'Text',
+        text: /installs disabled: it can be enabled once PG_URL is set/,
+      }),
+    ).toBeDefined();
+    await d.clock.advance(1_000); // past the press guard: a press the person saw coming
+    await ui.press({ key: 'install' });
+    expect(d.calls).toContainEqual({
+      method: 'POST',
+      path: '/api/install',
+      body: {
+        source: 'registry',
+        name: 'io.example/pg',
+        version: '1.2.0',
+        enable: false,
+        secrets: { PG_DB: 'shop' },
+      },
+    });
   });
-});
+
+for (const surface of ['terminal', 'desktop'] as const)
+  test(`logs and audit tabs page through the daemon (${surface})`, async ($, on) => {
+    const d = daemon(on, { servers: REAL });
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true });
+    await $.command.run({ command: 'discover', args: '', ...RUN });
+    const ui = await $.ui.mount({
+      plugin: 'agent-discover',
+      surface,
+      component: 'Pane',
+      props: pane('inline', 80),
+      requestId: 'agent-discover',
+    });
+    await ui.press({ key: 'tab:logs' });
+    expect(await ui.find({ type: 'Text', text: /✗ pg\/query\s+12 ms/ })).toBeDefined();
+    expect(await ui.find({ type: 'Text', text: /^boom stack$/ })).toBeDefined(); // the error, one line
+    await ui.press({ key: 'tab:audit' });
+    await ui.press({ key: 'audit-older' });
+    expect(await ui.find({ type: 'Text', text: /21-22 of 50/ })).toBeDefined();
+    await ui.select({ key: 'audit-action', value: 'call_tool' });
+    expect(d.calls.map((c) => c.path)).toEqual(
+      expect.arrayContaining([
+        '/api/audit?limit=20',
+        '/api/audit?limit=20&before=98',
+        '/api/audit?limit=20&action=call_tool',
+      ]),
+    );
+  });
+
+for (const surface of ['terminal', 'desktop'] as const)
+  test(`an upstream question is answered in the pane (${surface})`, async ($, on) => {
+    const d = daemon(on, {
+      servers: REAL,
+      elicitations: [
+        {
+          id: 'e1',
+          serverName: 'mobile-mcp',
+          message: 'Which device?',
+          expiresAt: Date.now() + 95_000,
+          requestedSchema: {
+            type: 'object',
+            properties: { device: { type: 'string' }, force: { type: 'boolean' } },
+            required: ['device'],
+          },
+        },
+      ],
+    });
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true });
+    await $.command.run({ command: 'discover', args: '', ...RUN });
+    const ui = await $.ui.mount({
+      plugin: 'agent-discover',
+      surface,
+      component: 'Pane',
+      props: pane('dock'),
+      requestId: 'agent-discover',
+    });
+    expect(await ui.find({ type: 'Text', text: 'Which device?' })).toBeDefined();
+    expect(await ui.find({ type: 'Text', text: /1:3\d left to answer/ })).toBeDefined();
+    expect(d.status.at(-1)).toBe('4/4 enabled · a question from mobile-mcp');
+    // Accept waits for the required field, and says which.
+    expect(await ui.find({ key: 'q:e1:accept' })).toBeUndefined();
+    expect(await ui.find({ type: 'Text', text: 'Set device to accept.' })).toBeDefined();
+    // Typed counts without Enter (Tab to Accept keeps it). The field is uncontrolled: what it
+    // holds is the person's, never fed back as its value while they type.
+    await ui.input({ key: 'q:e1:device~0', text: 'pixel', kind: 'change' });
+    expect(await ui.find({ key: 'q:e1:device~0' })).toMatchObject({ props: { value: '' } });
+    await ui.select({ key: 'q:e1:force~0', value: 'true' });
+    await d.clock.advance(1_000); // past the press guard: a press the person saw coming
+    await ui.press({ key: 'q:e1:accept' });
+    expect(d.calls).toContainEqual({
+      method: 'POST',
+      path: '/api/elicitations/e1/respond',
+      body: { action: 'accept', content: { device: 'pixel', force: true } },
+    });
+  });
 
 test('the attention band appears only when something needs the user, and not over the open pane', async ($, on) => {
   const world: World = { servers: [server(1, 'postgres', { enabled: true })] };
@@ -576,91 +593,97 @@ test('a toast names a server that newly gets quarantined', async ($, on) => {
   expect(d.toasts).toHaveLength(1); // once per change
 });
 
-test('browse: an installed result opens that server instead of a plan', async ($, on) => {
-  daemon(on, { servers: [server(3, 'pg', { registry_name: 'io.example/pg' })] });
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true });
-  await $.command.run({ command: 'discover', args: 'postgres', ...RUN });
-  const ui = await $.ui.mount({
-    plugin: 'agent-discover',
-    surface: 'terminal',
-    component: 'Pane',
-    props: pane('dock'),
-    requestId: 'agent-discover',
+for (const surface of ['terminal', 'desktop'] as const)
+  test(`browse: an installed result opens that server instead of a plan (${surface})`, async ($, on) => {
+    daemon(on, { servers: [server(3, 'pg', { registry_name: 'io.example/pg' })] });
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true });
+    await $.command.run({ command: 'discover', args: 'postgres', ...RUN });
+    const ui = await $.ui.mount({
+      plugin: 'agent-discover',
+      surface,
+      component: 'Pane',
+      props: pane('dock'),
+      requestId: 'agent-discover',
+    });
+    expect(await ui.find({ key: 'plan:registry:io.example/pg' })).toBeUndefined();
+    await ui.press({ key: 'installed:pg' });
+    expect(await ui.find({ type: 'Text', text: 'srv.js' })).toBeDefined();
   });
-  expect(await ui.find({ key: 'plan:registry:io.example/pg' })).toBeUndefined();
-  await ui.press({ key: 'installed:pg' });
-  expect(await ui.find({ type: 'Text', text: 'srv.js' })).toBeDefined();
-});
 
-test('daemon down: no tabs, the command to start it and a Retry that polls again', async ($, on) => {
-  const world: World = { servers: REAL, isDown: true };
-  const d = daemon(on, world);
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true });
-  const out = await $.command.run({ command: 'discover', args: '', ...RUN });
-  expect(out.text).toContain('is not reachable');
-  expect(d.status.at(-1)).toBe('offline');
-  const ui = await $.ui.mount({
-    plugin: 'agent-discover',
-    surface: 'terminal',
-    component: 'Pane',
-    props: pane('dock'),
-    requestId: 'agent-discover',
+for (const surface of ['terminal', 'desktop'] as const)
+  test(`daemon down: no tabs, the command to start it and a Retry that polls again (${surface})`, async ($, on) => {
+    const world: World = { servers: REAL, isDown: true };
+    const d = daemon(on, world);
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true });
+    const out = await $.command.run({ command: 'discover', args: '', ...RUN });
+    expect(out.text).toContain('is not reachable');
+    expect(d.status.at(-1)).toBe('offline');
+    const ui = await $.ui.mount({
+      plugin: 'agent-discover',
+      surface,
+      component: 'Pane',
+      props: pane('dock'),
+      requestId: 'agent-discover',
+    });
+    // The tabs stay, so their digits stay the pane's; every view needs the daemon.
+    expect(await ui.find({ key: 'tab:browse' })).toBeDefined();
+    expect(await ui.find({ key: 'open:mobile-mcp' })).toBeUndefined();
+    // A plugin user has no agent-discover on PATH: the plugin's own entry runs it through npx.
+    expect((await ui.find({ type: 'Code' }))?.text).toBe('npx -y agent-discover@^3 daemon');
+    await ui.press({ key: 'retry' });
+    expect(await ui.find({ type: 'Text', text: /still nothing answers at/ })).toBeDefined();
+    world.isDown = false;
+    await ui.press({ key: 'retry' });
+    expect(await ui.find({ key: 'open:mobile-mcp' })).toBeDefined();
   });
-  // The tabs stay, so their digits stay the pane's; every view needs the daemon.
-  expect(await ui.find({ key: 'tab:browse' })).toBeDefined();
-  expect(await ui.find({ key: 'open:mobile-mcp' })).toBeUndefined();
-  // A plugin user has no agent-discover on PATH: the plugin's own entry runs it through npx.
-  expect((await ui.find({ type: 'Code' }))?.text).toBe('npx -y agent-discover@^3 daemon');
-  await ui.press({ key: 'retry' });
-  expect(await ui.find({ type: 'Text', text: /still nothing answers at/ })).toBeDefined();
-  world.isDown = false;
-  await ui.press({ key: 'retry' });
-  expect(await ui.find({ key: 'open:mobile-mcp' })).toBeDefined();
-});
 
-test('a detail whose server was uninstalled elsewhere goes back to the list and says so', async ($, on) => {
-  const world: World = { servers: [server(7, 'github'), server(8, 'gitlab')] };
-  const d = daemon(on, world);
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true });
-  await $.command.run({ command: 'discover', args: '', ...RUN });
-  const ui = await $.ui.mount({
-    plugin: 'agent-discover',
-    surface: 'terminal',
-    component: 'Pane',
-    props: pane('dock'),
-    requestId: 'agent-discover',
+for (const surface of ['terminal', 'desktop'] as const)
+  test(`a detail whose server was uninstalled elsewhere goes back to the list and says so (${surface})`, async ($, on) => {
+    const world: World = { servers: [server(7, 'github'), server(8, 'gitlab')] };
+    const d = daemon(on, world);
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true });
+    await $.command.run({ command: 'discover', args: '', ...RUN });
+    const ui = await $.ui.mount({
+      plugin: 'agent-discover',
+      surface,
+      component: 'Pane',
+      props: pane('dock'),
+      requestId: 'agent-discover',
+    });
+    await ui.press({ key: 'open:github' });
+    d.panes.value = [{ id: 'agent-discover', isPlaced: true }];
+    world.servers = [server(8, 'gitlab')];
+    await d.clock.advance(5_000);
+    expect(await ui.find({ key: 'toggle' })).toBeUndefined();
+    expect(
+      await ui.find({ type: 'Text', text: '! github was uninstalled elsewhere' }),
+    ).toBeDefined();
+    expect(await ui.find({ key: 'open:gitlab' })).toBeDefined();
   });
-  await ui.press({ key: 'open:github' });
-  d.panes.value = [{ id: 'agent-discover', isPlaced: true }];
-  world.servers = [server(8, 'gitlab')];
-  await d.clock.advance(5_000);
-  expect(await ui.find({ key: 'toggle' })).toBeUndefined();
-  expect(await ui.find({ type: 'Text', text: '! github was uninstalled elsewhere' })).toBeDefined();
-  expect(await ui.find({ key: 'open:gitlab' })).toBeDefined();
-});
 
-test('a failed action is mirrored into the status entry: the line under the tabs can be scrolled out of view', async ($, on) => {
-  const d = daemon(on, { servers: [server(7, 'github')], failEnable: true });
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true });
-  await $.command.run({ command: 'discover', args: '', ...RUN });
-  const ui = await $.ui.mount({
-    plugin: 'agent-discover',
-    surface: 'terminal',
-    component: 'Pane',
-    props: pane('dock'),
-    requestId: 'agent-discover',
+for (const surface of ['terminal', 'desktop'] as const)
+  test(`a failed action is mirrored into the status entry: the line under the tabs can be scrolled out of view (${surface})`, async ($, on) => {
+    const d = daemon(on, { servers: [server(7, 'github')], failEnable: true });
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true });
+    await $.command.run({ command: 'discover', args: '', ...RUN });
+    const ui = await $.ui.mount({
+      plugin: 'agent-discover',
+      surface,
+      component: 'Pane',
+      props: pane('dock'),
+      requestId: 'agent-discover',
+    });
+    await ui.press({ key: 'open:github' });
+    await d.clock.advance(1_000); // past the press guard: a press the person saw coming
+    await ui.press({ key: 'toggle' });
+    expect(d.status.at(-1)).toBe('✗ Enabling github failed: spawn ENOENT');
+    // The cause stands beside the server too, not only in a status line.
+    // An outcome, never health: Health is only what a check found.
+    expect(await ui.find({ type: 'Text', text: /unhealthy in 0 ms/ })).toBeUndefined();
+    expect(
+      await ui.find({ type: 'Text', text: '✗ Enabling github failed: spawn ENOENT' }),
+    ).toBeDefined();
   });
-  await ui.press({ key: 'open:github' });
-  await d.clock.advance(1_000); // past the press guard: a press the person saw coming
-  await ui.press({ key: 'toggle' });
-  expect(d.status.at(-1)).toBe('✗ Enabling github failed: spawn ENOENT');
-  // The cause stands beside the server too, not only in a status line.
-  // An outcome, never health: Health is only what a check found.
-  expect(await ui.find({ type: 'Text', text: /unhealthy in 0 ms/ })).toBeUndefined();
-  expect(
-    await ui.find({ type: 'Text', text: '✗ Enabling github failed: spawn ENOENT' }),
-  ).toBeDefined();
-});
 
 test('the band names who asks, and Answer opens the pane on the question', async ($, on) => {
   const d = daemon(on, {
@@ -1269,7 +1292,7 @@ test('daemon down on another port: the command to start it says which', async ($
     requestId: 'agent-discover',
   });
   expect(
-    await ui.find({ type: 'Code', source: 'npx -y agent-discover@^3.3 daemon --port 5555' }),
+    await ui.find({ type: 'Code', text: 'npx -y agent-discover@^3.3 daemon --port 5555' }),
   ).toBeDefined();
 });
 
@@ -1363,4 +1386,114 @@ test("a question's field starts at its schema default: Accept with nothing touch
     path: '/api/elicitations/e8/respond',
     body: { action: 'accept', content: { confirm: true } },
   });
+});
+
+test('desktop, wide: the list stays beside the open server; stats, charts and detail parts', async ($, on) => {
+  const d = daemon(on, { servers: [...REAL, server(9, 'github', { error_count: 2 })] });
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true });
+  await $.command.run({ command: 'discover', args: '', ...RUN });
+  const ui = await $.ui.mount({
+    plugin: 'agent-discover',
+    surface: 'desktop',
+    component: 'Pane',
+    props: pane('dock', 120),
+    requestId: 'agent-discover',
+  });
+  // The header tiles: figures, errors among them.
+  expect(await ui.find({ type: 'Text', text: '4/5' })).toBeDefined();
+  expect(await ui.find({ type: 'Text', text: 'Errors' })).toBeDefined();
+  // The open tab is the primary button.
+  expect(await ui.find({ key: 'tab:servers' })).toMatchObject({ props: { variant: 'primary' } });
+  // Nothing open: the overview charts the tools per server, beside the list.
+  const chart = await ui.find({ type: 'Svg' });
+  expect(chart?.props).toMatchObject({ alt: expect.stringContaining('mobile-mcp 32') });
+  expect(await ui.find({ key: 'open:github' })).toBeDefined();
+  await ui.press({ key: 'open:github' });
+  // The detail opens beside the list: the other rows stay pressable.
+  expect(await ui.find({ type: 'Text', text: 'srv.js' })).toBeDefined();
+  expect(await ui.find({ key: 'open:mobile-mcp' })).toBeDefined();
+  expect(await ui.find({ key: 'back' })).toMatchObject({ props: { role: 'dismiss' } });
+  expect(await ui.find({ key: 'section:overview' })).toMatchObject({
+    props: { variant: 'primary' },
+  });
+  await ui.press({ key: 'section:tools' });
+  expect(await ui.find({ key: 'toolbtn:query' })).toBeDefined();
+  expect(await ui.find({ type: 'Text', text: 'srv.js' })).toBeUndefined();
+  await ui.press({ key: 'section:config' });
+  expect(await ui.find({ type: 'Text', text: /TOKEN/ })).toBeDefined();
+  // Another server opens on its overview.
+  await ui.press({ key: 'open:mobile-mcp' });
+  expect(await ui.find({ key: 'section:overview' })).toMatchObject({
+    props: { variant: 'primary' },
+  });
+  // Close goes back to the overview, the list still there.
+  await ui.press({ key: 'back' });
+  expect(await ui.find({ type: 'Svg' })).toBeDefined();
+  expect(await ui.find({ key: 'open:github' })).toBeDefined();
+  // Logs chart the recent calls per server.
+  await ui.press({ key: 'tab:logs' });
+  expect((await ui.find({ type: 'Svg' }))?.props).toMatchObject({
+    alt: expect.stringContaining('pg 1 (1 failed)'),
+  });
+  expect(d.calls.some((c) => c.path === '/api/logs?limit=30&kind=call')).toBe(true);
+});
+
+for (const surface of ['terminal', 'desktop'] as const)
+  test(`widget placement: a glance with no controls (${surface})`, async ($, on) => {
+    daemon(on, {
+      servers: [...REAL, server(9, 'drifty', { enabled: true, quarantined: true, error_count: 3 })],
+    });
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true });
+    await $.command.run({ command: 'discover', args: '', ...RUN });
+    const ui = await $.ui.mount({
+      plugin: 'agent-discover',
+      surface,
+      component: 'Pane',
+      props: pane('widget' as never, 30),
+      requestId: 'agent-discover',
+    });
+    expect(await ui.find({ type: 'Text', text: '4/5' })).toBeDefined();
+    expect(await ui.find({ type: 'Text', text: /3 errors/ })).toBeDefined();
+    expect(await ui.find({ type: 'Text', text: /drifty needs a look/ })).toBeDefined();
+    expect(await ui.findAll({ type: 'Button' })).toHaveLength(0);
+  });
+
+for (const surface of ['terminal', 'desktop'] as const)
+  test(`empty state: nothing installed points at Browse (${surface})`, async ($, on) => {
+    daemon(on, { servers: [] });
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true });
+    await $.command.run({ command: 'discover', args: '', ...RUN });
+    const ui = await $.ui.mount({
+      plugin: 'agent-discover',
+      surface,
+      component: 'Pane',
+      props: pane('dock', 120),
+      requestId: 'agent-discover',
+    });
+    expect(await ui.find({ type: 'Text', text: 'No MCP servers installed yet.' })).toBeDefined();
+    await ui.press({ key: 'empty-browse' });
+    expect(await ui.find({ key: 'search~0' })).toBeDefined();
+  });
+
+test('terminal, wide: a server row is one line, its facts beside its state', async ($, on) => {
+  daemon(on, { servers: REAL });
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true });
+  await $.command.run({ command: 'discover', args: '', ...RUN });
+  const ui = await $.ui.mount({
+    plugin: 'agent-discover',
+    surface: 'terminal',
+    component: 'Pane',
+    props: pane('inline', 120),
+    requestId: 'agent-discover',
+  });
+  const row = await ui.find({ key: 'row:mobile-mcp' });
+  expect(JSON.stringify(row)).not.toContain('"paddingLeft":2'); // no second line
+  expect(JSON.stringify(row)).toContain('32 tools');
+  expect(await ui.find({ type: 'Svg' })).toBeUndefined();
+});
+
+test('a chart escapes what it names', () => {
+  const svg = barChart([{ label: '<x&y>', value: 2, bad: 1 }], 'calls');
+  expect(svg).toContain('&lt;x&amp;y&gt;');
+  expect(svg).not.toContain('<x&y>');
 });

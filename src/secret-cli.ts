@@ -47,8 +47,9 @@ const PASTE_MS = 60;
  */
 function readHidden(prompt: string): Promise<string> {
   const input = process.stdin;
-  process.stderr.write(prompt);
+  // Raw before the prompt shows: a key pressed as soon as it is shown (Ctrl+C) is read, not a signal.
   input.setRawMode(true);
+  process.stderr.write(prompt);
   input.resume();
   input.setEncoding('utf8');
   let value = '';
