@@ -67,7 +67,7 @@
     "@modelcontextprotocol/ext-apps": "^2.0.3",
     "@opentelemetry/sdk-metrics": "^2.11.0",
     "@opentelemetry/sdk-trace-base": "^2.11.0",
-    "@playwright/test": "^1.59.1",
+    "@playwright/test": "^1.65.1",
     "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^22.0.0",
     "@vitest/coverage-v8": "^3.2.4",
