@@ -1,8 +1,8 @@
 // agent-discover inside Claude Code: the /discover pane (servers, server detail, browse
 // and install, logs, audit, upstream questions), a status line entry, toasts, an
 // attention band and one context block telling the model what is enabled. Everything
-// goes through the daemon's REST API; mutations carry its per-launch token. Secret
-// values typed into the pane are sent and never kept in state.
+// goes through the daemon's REST API; mutations carry its per-launch token. The pane
+// never takes a secret value: it shows the CLI command that asks for one.
 import { atom, read, update } from 'claude-code';
 import type { EngineInterface, Register } from 'claude-code';
 
@@ -26,6 +26,7 @@ import {
   Pane,
   baseKey,
   controlSignature,
+  errorLines,
   invalidAnswers,
   isField,
   isRisky,
@@ -205,10 +206,11 @@ async function setKept($: EngineInterface, name: string, hashes: string | null) 
 async function poll($: EngineInterface): Promise<AgentDiscoverSnapshot> {
   const base = await origin($);
   try {
-    const [status, rows, pending] = await Promise.all([
+    const [status, rows, pending, health] = await Promise.all([
       api($, '/api/status'),
       api($, '/api/servers'),
       api($, '/api/elicitations').catch((): Json => ({ entries: [] })),
+      api($, '/api/health').catch((): Json => ({})),
     ]);
     const byName = new Map(list(rows).map((r) => [String(r.name), r]));
     const kept = await keptHashes($);
@@ -260,10 +262,28 @@ async function poll($: EngineInterface): Promise<AgentDiscoverSnapshot> {
       servers,
       elicitations,
       attention: servers.filter(needsAttention).map((s) => s.name),
+      dashboard: dashboardLink(health.dashboard_url),
     };
   } catch {
-    return { isUp: false, origin: base, servers: [], elicitations: [], attention: [] };
+    return {
+      isUp: false,
+      origin: base,
+      servers: [],
+      elicitations: [],
+      attention: [],
+      dashboard: null,
+    };
   }
+}
+
+/**
+ * The daemon's dashboard as a link for the person to open (the plugin never opens it): a web
+ * address only, a loopback one by `localhost`, the one plain-http host a desktop app links.
+ */
+function dashboardLink(v: unknown): string | null {
+  const url = text(v);
+  if (!url || !/^https?:\/\//i.test(url)) return null;
+  return url.replace(/^http:\/\/(127\.0\.0\.1|\[::1\])(?=[:/]|$)/i, 'http://localhost');
 }
 
 /** Who is asking: one server by name, else how many. */
@@ -626,10 +646,13 @@ async function loadDetail($: EngineInterface, name: string) {
   );
 }
 
-async function loadLogs($: EngineInterface) {
+/** Recent calls: of one server (its detail's Logs part), else of every server (the tab). */
+async function loadLogs($: EngineInterface, server: string | null) {
   // Calls only: the log also keeps a question's arrival and notifications, which are no call.
-  const r = await api($, `/api/logs?limit=${LOG_LIMIT}&kind=call`);
+  const of = server === null ? '' : `&server=${encodeURIComponent(server)}`;
+  const r = await api($, `/api/logs?limit=${LOG_LIMIT}&kind=call${of}`);
   await update($, logs, () => ({
+    server,
     total: Number(r.total ?? 0),
     entries: list(r.entries).map((e) => ({
       id: Number(e.id),
@@ -688,8 +711,11 @@ async function loadAudit($: EngineInterface, q: AuditQuery) {
 /** Reloads what the open view shows. */
 async function loadView($: EngineInterface) {
   const r = await read($, route);
-  if (r.tab === 'servers' && r.server) await loadDetail($, r.server);
-  if (r.tab === 'logs') await loadLogs($);
+  if (r.tab === 'servers' && r.server) {
+    await loadDetail($, r.server);
+    if ((await read($, section)) === 'logs') await loadLogs($, r.server);
+  }
+  if (r.tab === 'logs') await loadLogs($, null);
   if (r.tab === 'audit') await loadAudit($, (await read($, audit)) ?? firstAudit);
 }
 
@@ -800,7 +826,7 @@ async function act($: EngineInterface, label: string, fn: () => Promise<string>)
         ? `– ${label} is still running in the daemon: its result shows here and in the audit log`
         : err instanceof Said
           ? `✗ ${err.message}`
-          : `✗ ${label} failed: ${err instanceof Error ? err.message : String(err)}`,
+          : `✗ ${label} failed: ${errorLines(err instanceof Error ? err.message : String(err)).join(' · ')}`,
     );
   }
   // Still busy while the view catches up: a poll meanwhile leaves the ring to this action.
@@ -864,6 +890,19 @@ const PRESS_GUARD_MS = 400;
 
 async function viewChanged($: EngineInterface) {
   viewChangedAt = await $.clock.now();
+}
+
+/** How long ago the controls last changed, in ms. */
+const pressAge = async ($: EngineInterface) => (await $.clock.now()) - viewChangedAt;
+
+/** A press's answer, and the debug line saying what became of it. */
+async function pressed($: EngineInterface, element: string, outcome: string) {
+  const since = await pressAge($);
+  $.ui.log(
+    `press ${element}, ${Number.isFinite(since) ? `${Math.round(since)} ms` : 'long'} after the controls changed: ${outcome}`,
+    { to: 'debug' },
+  );
+  return { element };
 }
 
 async function land($: EngineInterface, from: string | null = null, since?: number) {
@@ -1114,7 +1153,11 @@ async function go(
   // A detail opens loading, never with what it showed the last time it was open.
   if (server !== (await read($, detail))?.name) await update($, tool, () => null);
   if (server !== null) await update($, detail, () => null);
-  if (server !== from) await update($, section, () => 'overview');
+  // A server waiting for a secret opens where its command is.
+  if (server !== from) {
+    const s = (await read($, snapshot))?.servers.find((x) => x.name === server);
+    await update($, section, () => (s?.missing.length ? 'config' : 'overview'));
+  }
   await update($, route, () => ({ tab, server }));
   await viewChanged($);
   opening = null;
@@ -1129,16 +1172,16 @@ async function go(
     await checkHealth($, d.name).catch(() => {});
 }
 
-const firstLine = (s: string) => s.split('\n')[0] ?? s;
+/** A failure's own message: its first line, without the stderr the daemon appends. */
+const reason = (s: string) => errorLines(s)[0]!.split('\n')[0]!;
 
 const WATCH_MS = 5_000;
 const WATCH_TRIES = 24;
 
 /**
- * An enable the pane stopped waiting for: the daemon goes on (indexing first can take its
- * connect budget) and audits how it ended. That outcome is told when it lands.
+ * Servers whose enable the pane stopped waiting for: the daemon goes on (indexing first can
+ * take its connect budget) and audits how it ended. That outcome is told when it lands.
  */
-/** Servers whose enable the pane stopped waiting for: the daemon is still on it. */
 const enabling = new Set<string>();
 
 async function watchEnable($: EngineInterface, name: string, since: string) {
@@ -1163,7 +1206,7 @@ async function watching($: EngineInterface, name: string, since: string) {
     await say(
       $,
       e.is_error
-        ? `✗ Enabling ${name} failed: ${firstLine(error ?? 'no reason given')}`
+        ? `✗ Enabling ${name} failed: ${reason(error ?? 'no reason given')}`
         : `✓ enabled ${name}`,
     );
     await refresh($);
@@ -1281,14 +1324,14 @@ function actions($: EngineInterface): Actions {
         // The check ran; a failing server is still a failure to say so (and toast it).
         if (health.status !== 'healthy')
           throw new Said(
-            `${name} is ${health.status}${health.error ? `: ${firstLine(health.error)}` : ''}`,
+            `${name} is ${health.status}${health.error ? `: ${reason(health.error)}` : ''}`,
           );
         return `${name}: ${health.status} in ${health.latency_ms} ms`;
       }),
     resetErrors: (name) =>
-      void run(`Resetting the errors of ${name}`, async () => {
+      void run(`Resetting the failed checks of ${name}`, async () => {
         await call(name, '/reset-errors');
-        return `error count of ${name} reset`;
+        return `failed checks of ${name} reset`;
       }),
     approve: (name) =>
       void run(`Approving ${name}`, async () => {
@@ -1388,7 +1431,16 @@ function actions($: EngineInterface): Actions {
         });
         await afterSecret(key);
       })(),
-    section: (to) => void update($, section, () => to),
+    // The ring goes onto the part's own button first: it stays above what the part replaces,
+    // so nothing slides under it (a hotkey pressed anywhere in the detail moves it there too).
+    section: (to) =>
+      void (async () => {
+        await focusOn($, `section:${to}`, ++claims);
+        await update($, section, () => to);
+        await viewChanged($);
+        const open = (await read($, route)).server;
+        if (to === 'logs' && open) await loadLogs($, open).catch(() => undefined);
+      })(),
     toggleTool: (name, toolName) =>
       void (async () => {
         const open = await read($, tool);
@@ -1427,7 +1479,6 @@ function actions($: EngineInterface): Actions {
         const params = new URLSearchParams({ source: entry.source, name: entry.name });
         if (entry.version) params.set('version', entry.version);
         const p = await api($, `/api/install/plan?${params}`);
-        const prov = (p.provenance ?? {}) as Json;
         const next: AgentDiscoverPlan = {
           source: entry.source,
           name: entry.name,
@@ -1437,16 +1488,12 @@ function actions($: EngineInterface): Actions {
           command: text(p.command),
           args: list(p.args).map(String),
           url: text(p.url),
-          pinned: Boolean(prov.pinned),
-          publisher: text(prov.registry?.publisher),
-          registry_status: text(prov.registry?.status),
-          repository: text(prov.repository),
-          checks: list(prov.checks).map((c) => ({
-            id: String(c.id),
-            status: String(c.status),
-            detail: String(c.detail ?? ''),
+          repository: text(p.view?.repository),
+          facts: list(p.view?.provenance).map((f) => ({
+            label: String(f.label),
+            level: String(f.level),
+            detail: text(f.detail),
           })),
-          warnings: list(p.warnings).map(String),
           blocked: text(p.blocked),
           requirements: list(p.requirements).map((q) => ({
             key: String(q.key),
@@ -1655,7 +1702,7 @@ async function navigate($: EngineInterface, key: string): Promise<boolean> {
 }
 
 const TAB_KEYS: AgentDiscoverTab[] = ['servers', 'browse', 'logs', 'audit'];
-const SECTIONS: AgentDiscoverSection[] = ['overview', 'tools', 'config'];
+const SECTIONS: AgentDiscoverSection[] = ['overview', 'tools', 'config', 'logs'];
 
 export const register: Register = (on) => {
   let ticks = 0;
@@ -1742,35 +1789,29 @@ export const register: Register = (on) => {
   // whatever the new drawing put at the ring's place: taken, and said. While an action runs,
   // the actions wait for it.
   on('ui.press', { requestId: PANE }, async ($, e, next) => {
-    const since = (await $.clock.now()) - viewChangedAt;
-    const done = (outcome: string) => {
-      $.ui.log(
-        `press ${e.element}, ${Number.isFinite(since) ? `${Math.round(since)} ms` : 'long'} after the controls changed: ${outcome}`,
-        { to: 'debug' },
-      );
-      return { element: e.element };
-    };
-    if (isRisky(e.element) && since < PRESS_GUARD_MS) {
+    if (isRisky(e.element) && (await pressAge($)) < PRESS_GUARD_MS) {
       await say($, '– that press came as the view changed: nothing was done, press it again');
-      return done('taken (guard)');
+      return pressed($, e.element, 'taken (guard)');
     }
     const running = await read($, busy);
     if (running && isAction(e.element)) {
       await say($, `– ${running} is still running: press it again when it is done`);
-      return done('taken (busy)');
+      return pressed($, e.element, 'taken (busy)');
     }
-    try {
-      const r = await next(e);
-      done('pressed');
-      return r;
-    } catch {
-      // Every drawing hands the controls fresh handlers: a press that arrived during the swap
-      // finds its handler gone. One that only moves around is carried out by its key; one that
-      // changes something is the person's to press again, seeing what it now is.
-      if (await navigate($, e.element)) return done('carried out by key (handler redrawn)');
-      await say($, '– that button was drawn again as you pressed it: press it again');
-      return done('dropped, said (handler redrawn)');
-    }
+    const r = await next(e);
+    await pressed($, e.element, 'pressed');
+    return r;
+  }).catch(async ($, e, next) => {
+    // A hook of ours that failed before the press went on: the press goes on without it.
+    if (!next.called) return undefined;
+    // Every drawing hands the controls fresh handlers: a press that arrived during the swap
+    // finds its handler gone. One that only moves around is carried out by its key; one that
+    // changes something is the person's to press again, seeing what it now is. Answered here,
+    // not in a try around `next`: a failed `next` fails the hook, which the engine reports.
+    if (await navigate($, e.element))
+      return pressed($, e.element, 'carried out by key (handler redrawn)');
+    await say($, '– that button was drawn again as you pressed it: press it again');
+    return pressed($, e.element, 'dropped, said (handler redrawn)');
   });
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {

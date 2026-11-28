@@ -26,7 +26,9 @@ export interface SecretOwner {
   readonly name: string;
 }
 
+/** An empty value stays empty: it is no secret, and says the key waits for one. */
 function maskValue(value: string): string {
+  if (value === '') return '';
   if (value.length <= 4) return '****';
   return value.slice(0, 4) + '****';
 }

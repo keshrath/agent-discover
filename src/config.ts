@@ -88,3 +88,9 @@ export function dataDir(
 export function stateDir(env: NodeJS.ProcessEnv = process.env): string {
   return env.AGENT_DISCOVER_DB ? dirname(env.AGENT_DISCOVER_DB) : dataDir(env);
 }
+
+/** The daemon's own loopback base URL (a wildcard bind is reached on 127.0.0.1). */
+export function baseUrl(config: Config): string {
+  const host = config.host === '0.0.0.0' || config.host === '::' ? '127.0.0.1' : config.host;
+  return `http://${host.includes(':') ? `[${host}]` : host}:${config.port}`;
+}

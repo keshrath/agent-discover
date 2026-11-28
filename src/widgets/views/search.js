@@ -1,7 +1,6 @@
 // search_servers / search_tools results.
 import { h } from '../lib/dom.js';
-import { action } from '../lib/bridge.js';
-import { badge, header, link, plural, stateChip } from '../lib/ui.js';
+import { action, badge, header, link, plural, stateChip } from '../lib/ui.js';
 import { renderTester } from './tester.js';
 import { renderInstall } from './install.js';
 

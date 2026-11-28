@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.5.0] - 2026-11-27
+
+A web dashboard for every host without the Claude Code pane, and a calmer pane.
+
+### Added
+
+- **Web dashboard** at `http://127.0.0.1:3424/` (`npx agent-discover dashboard [--no-open]`) for Codex, Cursor, OpenCode or any browser: figure tiles, the server list beside the open server (Overview, Tools with a tester, Config), quarantine diff with Approve, registry search with the install plan and consent, Logs with a chart, Audit with filters; light and dark, phone width. Changes need the daemon's launch token embedded in the page; the guard admits only the daemon's own Origin; strict CSP, no framing; every upstream string is drawn as text. A secret can be set through a masked field (sent once over loopback, never echoed or logged) or with the CLI command.
+- `GET /api/health` reports `dashboard_url`; `GET /api/logs` takes `server=`; `POST /api/servers/:id/call` (token, audited) for the tool tester; `/api/install/plan` returns the consent card the widget shows.
+- **Pane**: a one-line header with the counts and Open in browser, server detail in parts (Overview, Tools, Config, Logs; keys o t c l) on terminal and desktop, per-server logs, aligned list states.
+
+### Changed
+
+- The MCP Apps widget shares the dashboard's look, DOM builder and charts.
+- Fallback texts for hosts that cannot show consent point at `npx agent-discover dashboard`.
+
+### Fixed
+
+- An empty env or header value no longer reads as `****` (written in the config).
+
 ## [3.4.0] - 2026-11-21
 
 The /discover pane is redesigned for the Claude desktop app's native surface, and the terminal version is calmer.

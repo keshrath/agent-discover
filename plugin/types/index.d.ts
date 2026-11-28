@@ -51,14 +51,16 @@ export type AgentDiscoverSnapshot = {
   elicitations: AgentDiscoverElicitation[];
   /** Names of servers that need a look (quarantined and not kept off, or enabled and unhealthy). */
   attention: string[];
+  /** The daemon's web dashboard (`dashboard_url` of GET /api/health), when it serves one. */
+  dashboard: string | null;
 };
 
 export type AgentDiscoverTab = 'servers' | 'browse' | 'logs' | 'audit';
 
-/** Which view the pane shows; `server` set on the servers tab is that server's detail. */
-/** The part of a server's detail shown on desktop, where the detail sits beside the list. */
-export type AgentDiscoverSection = 'overview' | 'tools' | 'config';
+/** The part of a server's detail shown: every surface draws the detail in parts. */
+export type AgentDiscoverSection = 'overview' | 'tools' | 'config' | 'logs';
 
+/** Which view the pane shows; `server` set on the servers tab is that server's detail. */
 export type AgentDiscoverRoute = { tab: AgentDiscoverTab; server: string | null };
 
 export type AgentDiscoverConfigKey = {
@@ -148,12 +150,9 @@ export type AgentDiscoverPlan = {
   command: string | null;
   args: string[];
   url: string | null;
-  pinned: boolean;
-  publisher: string | null;
-  registry_status: string | null;
   repository: string | null;
-  checks: { id: string; status: string; detail: string }[];
-  warnings: string[];
+  /** Where it comes from and what was checked, in words: the daemon's consent view (planView). */
+  facts: { label: string; level: string; detail: string | null }[];
   blocked: string | null;
   requirements: {
     key: string;
@@ -169,6 +168,8 @@ export type AgentDiscoverPlan = {
 };
 
 export type AgentDiscoverLogs = {
+  /** The server these calls are of (a detail's Logs part), or null for every server (the tab). */
+  server: string | null;
   entries: {
     id: number;
     time: string;

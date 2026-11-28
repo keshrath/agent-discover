@@ -45,7 +45,7 @@ claude plugin install agent-discover@agent-discover
 
 New to the pane? [The tutorial](docs/TUTORIAL.md) walks through it with screenshots.
 
-- `/discover` opens the agent-discover pane (docked beside the transcript in the fullscreen layout, above the prompt otherwise; also in the desktop Code tab and VS Code). Keys 1-4 switch tabs, and the focus lands on a safe next step (the first server, Check health, the first search result, the way back), never on a button that consents or destroys (Approve, Enable, Install, Uninstall): those are your own Tab away. **Servers**: every installed server with its state; open one for its config (command or URL, tags, source and registry status, package; env and header key names only), each config key with where its value comes from and, for a secret, the command that sets it (`npx -y agent-discover@^3.3 secret set <server> <KEY>`, which asks for the value in a terminal without echo; Claude Code panes have no masked input yet: a value typed into a pane is drawn in clear while it is typed, and keys can reach the Claude prompt), Delete, and Store as secret for a value written in the config, its tools with input schemas and per-tool metrics, health check and error reset, the quarantine diff with Approve / Keep disabled, OAuth sign-in (the authorize URL as a link), and Enable / Disable / Re-index / Uninstall. **Browse**: search the registries, review the install plan (exact command or URL, provenance, warnings, required keys; a required secret is set with the command once installed, and the server installs disabled until then) and install. **Logs** (recent proxied calls) and **Audit** (filter by server and action, paged). Questions upstream servers ask (elicitation) appear on top. In the Claude desktop app the pane draws natively: figure tiles, tab buttons, the server list beside the open server with charts of tools, calls and errors, and a glance when minimized to a widget.
+- `/discover` opens the agent-discover pane (docked beside the transcript in the fullscreen layout, above the prompt otherwise; also in the desktop Code tab and VS Code). A header counts what is enabled and what needs a look, with **Open in browser** beside it when the daemon serves its dashboard. Keys 1-4 switch tabs, o t c l a server's parts (Overview, Tools, Config, Logs), and the focus lands on a safe next step (the first server, Check health, the first search result, the way back), never on a button that consents or destroys (Approve, Enable, Install, Uninstall): those are your own Tab away. **Servers**: every installed server with its state; open one for its actions and its parts: Overview (command or URL, tags, source and registry status, package, health, usage), Tools (input schemas and per-tool metrics), Logs (its own recent calls) and Config (env and header key names only): each config key with where its value comes from and, for a secret, the command that sets it (`npx -y agent-discover@^3.3 secret set <server> <KEY>`, which asks for the value in a terminal without echo; Claude Code panes have no masked input yet: a value typed into a pane is drawn in clear while it is typed, and keys can reach the Claude prompt), Delete, and Store as secret for a value written in the config; health check and error reset, the quarantine diff with Approve / Keep disabled, OAuth sign-in (the authorize URL as a link), and Enable / Disable / Re-index / Uninstall. **Browse**: search the registries, review the install plan (exact command or URL, provenance, warnings, required keys; a required secret is set with the command once installed, and the server installs disabled until then) and install. **Logs** (recent proxied calls) and **Audit** (filter by server and action, paged). Questions upstream servers ask (elicitation) appear on top. In the Claude desktop app the pane draws natively: figure tiles, tab and part buttons, the server list beside the open server with charts of tools, calls and errors, and a glance when minimized to a widget.
 - `/discover <what you need>` opens Browse with the results.
 - A status line entry `2/6 enabled · 1 to review` (enabled of installed, and how many servers need a look), a toast when a server is quarantined, goes unhealthy or asks a question, and a band above the prompt that shows only while something needs you and the pane is closed.
 - One context block at the start of each conversation tells the model which servers are enabled and to call `search_tools` before saying a capability is missing.
@@ -64,7 +64,7 @@ New to the pane? [The tutorial](docs/TUTORIAL.md) walks through it with screensh
 
 Hosts with Streamable HTTP can instead point at `http://127.0.0.1:3424/mcp` when the daemon already runs. Cursor, Codex, VS Code, Claude Desktop and the rest: [docs/SETUP.md](docs/SETUP.md#client-setup).
 
-Other hosts use agent-discover through its MCP tools (markdown results; the MCP Apps widget where the host renders it). Approving a quarantined server or installing without an elicitation-capable client happens in Claude Code's `/discover` pane, or an operator sets `AGENT_DISCOVER_ALLOW_UNCONFIRMED_INSTALL=1`.
+Other hosts use agent-discover through its MCP tools (markdown results; the MCP Apps widget where the host renders it). Approving a quarantined server or installing without an elicitation-capable client happens in the [web dashboard](#dashboard-codex-cursor-any-browser) or Claude Code's `/discover` pane, or an operator sets `AGENT_DISCOVER_ALLOW_UNCONFIRMED_INSTALL=1`.
 
 ### From source
 
@@ -75,6 +75,34 @@ npm install
 npm run build
 node dist/index.js daemon
 ```
+
+---
+
+## Dashboard (Codex, Cursor, any browser)
+
+The daemon serves a web dashboard at `http://127.0.0.1:3424/`. It is the UI for every host without a Claude Code pane: Codex, Cursor, OpenCode, Aider, or just a browser tab beside your terminal.
+
+```bash
+npx agent-discover dashboard            # starts the daemon if needed, prints the URL, opens the browser
+npx agent-discover dashboard --no-open  # only prints the URL
+```
+
+- **Servers**: totals, a server list with health and state beside the open server: Overview (command or endpoint, calls per tool, errors, OAuth sign-in), Tools (each tool's schema and a tester that calls it), Config (env and header key names with where each value comes from; set, replace, move or delete secrets). Enable, disable, health check, re-index, uninstall (confirmed). A quarantined server shows the tool diff with Approve or Keep disabled.
+- **Browse**: search the MCP Registry mirror, npm and PyPI, review the install plan (the exact command or URL, provenance checks, warnings, what it needs), then install.
+- **Logs**: calls per minute and the call log, live. **Audit**: the audit log, filtered by server and action, paged.
+
+It is loopback only, refuses every other web origin, needs the daemon's per-launch token for every change (embedded in the page; another site cannot read it) and never shows a secret value. Details and screenshots: [docs/DASHBOARD.md](docs/DASHBOARD.md).
+
+Codex needs no extra setup for the dashboard; register agent-discover itself in `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.agent-discover]
+command = "npx"
+args = ["-y", "agent-discover@^3"]
+startup_timeout_sec = 30
+```
+
+then open the dashboard with `npx agent-discover dashboard`.
 
 ---
 
@@ -158,7 +186,7 @@ Methodology, per-category results and how to run it: [bench/retrieval/README.md]
 - **Federated search** over the registry mirror, npm and PyPI.
 - **Transports to upstream servers**: stdio, SSE, streamable HTTP, both protocol eras negotiated automatically. Upstream `input_required` and 2025 `elicitation/create` requests are relayed to your client.
 - **Lazy, pooled connections** with reconnect backoff, idle disconnect and real health probes.
-- **Three UI surfaces**: the Claude Code `/discover` pane, the MCP Apps widget (Claude Desktop, claude.ai, VS Code) and markdown results for every other host (OpenCode, Cursor, Codex, ...). There is no web dashboard since 3.0.
+- **Four UI surfaces**: the web dashboard at `http://127.0.0.1:3424/` for any browser (Codex, Cursor, OpenCode, Aider, ...), the Claude Code `/discover` pane, the MCP Apps widget (Claude Desktop, claude.ai, VS Code) and markdown results in every host.
 - **Declarative setup file** (`AGENT_DISCOVER_SETUP_FILE`) listing servers to ensure installed at daemon start.
 - **Per-tool metrics** and a call log.
 
@@ -205,6 +233,8 @@ npm run check         # typecheck + lint + format + test
 npm run bench:retrieval
 npm run plugin:check  # claude plugin validate + the pane's 9 plugin tests
 npm run e2e:claude    # the /discover pane in the real Claude Code CLI (inline and docked), screenshots to ~/.claude/tmp/pane-shots
+npm run e2e:web       # the web dashboard in Chromium (Playwright) against a scratch daemon
+npm run dashboard:shots  # the dashboard screenshots in docs/images/dashboard
 ```
 
 ---
@@ -212,6 +242,7 @@ npm run e2e:claude    # the /discover pane in the real Claude Code CLI (inline a
 ## Documentation
 
 - [Tutorial](docs/TUTORIAL.md): the `/discover` pane step by step, with screenshots
+- [Dashboard](docs/DASHBOARD.md): the web dashboard for Codex, Cursor and any browser
 - [User Manual](docs/USER-MANUAL.md): day-to-day use
 - [Setup Guide](docs/SETUP.md): installation and per-client configuration
 - [API Reference](docs/API.md): MCP tools, REST, environment

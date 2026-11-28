@@ -1,7 +1,6 @@
 // server_status cards, and the enable_server / disable_server confirmation.
 import { h } from '../lib/dom.js';
-import { action } from '../lib/bridge.js';
-import { header, healthDot, plural, serverState, stateChip } from '../lib/ui.js';
+import { action, header, healthDot, plural, serverState, stateChip } from '../lib/ui.js';
 
 const TOOL_PREVIEW = 12;
 

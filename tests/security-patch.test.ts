@@ -7,7 +7,11 @@ import { maskEnv, restoreMaskedEnv } from '../src/domain/secrets.js';
 
 describe('env masking', () => {
   it('masks every env value', () => {
-    expect(maskEnv({ API_KEY: 'sk-123456', X: 'ab' })).toEqual({ API_KEY: 'sk-1****', X: '****' });
+    expect(maskEnv({ API_KEY: 'sk-123456', X: 'ab', EMPTY: '' })).toEqual({
+      API_KEY: 'sk-1****',
+      X: '****',
+      EMPTY: '',
+    });
   });
 
   it('keeps stored values for masked values sent back unchanged', () => {

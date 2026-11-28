@@ -27,6 +27,9 @@ import { maskEnv, restoreMaskedEnv } from '../domain/secrets.js';
 import type { PlanRequest } from '../domain/marketplace.js';
 import { version } from '../version.js';
 import { TOKEN_HEADER, type RestToken } from './token.js';
+import { dashboardRoutes } from './dashboard.js';
+import { planView } from '../widgets/plan-view.js';
+import { baseUrl } from '../config.js';
 
 const BODY_LIMIT = 131_072;
 const MUTATING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
@@ -131,8 +134,11 @@ export function createRestHandler(
       pid: process.pid,
       mode: ctx.config.mode,
       uptime: Math.floor((Date.now() - startTime) / 1000),
+      dashboard_url: `${baseUrl(ctx.config)}/`,
     });
   });
+
+  dashboardRoutes(route, token, { version, pid: process.pid });
 
   route('GET', '/api/token', (_req, res) => {
     json(res, { token: token.value, header: TOKEN_HEADER });
@@ -205,7 +211,7 @@ export function createRestHandler(
     const name = byId(p.id).name;
     const server = await lifecycle.disable(name);
     try {
-      ctx.trust.record({ action: 'deny', server: name, detail: { kind: 'approve', via: 'pane' } });
+      ctx.trust.record({ action: 'deny', server: name, detail: { kind: 'approve' } });
     } catch (err) {
       process.stderr.write(`[agent-discover] audit write failed: ${String(err)}\n`);
     }
@@ -245,6 +251,18 @@ export function createRestHandler(
 
   route('POST', '/api/servers/:id/index', async (_req, res, p) => {
     json(res, await upstream(() => lifecycle.reindex(byId(p.id).name)));
+  });
+
+  // The dashboard's tool tester: the upstream CallToolResult, verbatim (audited like call_tool).
+  route('POST', '/api/servers/:id/call', async (req, res, p) => {
+    const b = await body(req);
+    const tool = str(b.tool);
+    if (!tool) throw new ValidationError('tool is required');
+    const args =
+      b.arguments && typeof b.arguments === 'object' && !Array.isArray(b.arguments)
+        ? (b.arguments as Record<string, unknown>)
+        : undefined;
+    json(res, await upstream(() => lifecycle.callTool(byId(p.id).name, tool, args)));
   });
 
   route('POST', '/api/servers/:id/health', async (_req, res, p) => {
@@ -358,7 +376,8 @@ export function createRestHandler(
 
   route('GET', '/api/install/plan', async (req, res) => {
     const q = query(req);
-    json(res, await upstream(() => ctx.marketplace.plan(planRequest(q))));
+    const plan = await upstream(() => ctx.marketplace.plan(planRequest(q)));
+    json(res, { ...plan, view: planView(plan) });
   });
 
   route('POST', '/api/install', async (req, res) => {
@@ -389,8 +408,11 @@ export function createRestHandler(
     const q = query(req);
     const limit = Math.min(parseInt(q.get('limit') ?? '100', 10) || 100, 500);
     const offset = Math.max(parseInt(q.get('offset') ?? '0', 10) || 0, 0);
-    const kind = (q.get('kind') || undefined) as LogKind | undefined;
-    json(res, { entries: ctx.logs.list(limit, offset, kind), total: ctx.logs.count(kind) });
+    const filter = {
+      kind: (q.get('kind') || undefined) as LogKind | undefined,
+      server: q.get('server') || undefined,
+    };
+    json(res, { entries: ctx.logs.list(limit, offset, filter), total: ctx.logs.count(filter) });
   });
   // -- elicitation (upstream servers asking the person, answered in the pane) --
 

@@ -9,8 +9,9 @@ Layered, explicit dependency injection (no global state). `src/context.ts` is th
 ```
 src/
   index.ts      CLI entry: `agent-discover` = stdio shim, `agent-discover daemon` = the daemon,
-                `agent-discover secret set|delete` = a secret typed without echo (secret-cli.ts)
-  daemon.ts     the single process: node:http on 127.0.0.1:3424 (REST for the pane, /mcp), idle exit
+                `agent-discover secret set|delete` = a secret typed without echo (secret-cli.ts),
+                `agent-discover dashboard [--no-open]` = ensure the daemon, print and open the dashboard URL
+  daemon.ts     the single process: node:http on 127.0.0.1:3424 (web dashboard at /, REST, /mcp), idle exit
   shim.ts       stdio <-> /mcp bridge; ensures the daemon (health probe, lockfile + log in the data dir, detached spawn)
   config.ts     env var config (port, mode, idle, caps, registry URL, ...)
   context.ts    DI root
@@ -22,9 +23,12 @@ src/
                 marketplace + registry (RegistryMirror), oauth, secrets, setup, metrics, log, sampling,
                 trust/ (pins, hygiene, secret-store, audit, telemetry)
   embeddings/   none | local (opt-in) | openai
-  transport/    rest.ts, http.ts (JSON, router), guard.ts (Host/Origin/Content-Type), token.ts
+  transport/    rest.ts, http.ts (JSON, router), guard.ts (Host/Origin/Content-Type), token.ts,
+                dashboard.ts (GET / with the token embedded, /dashboard.js|css, strict CSP)
   storage/      database.ts (better-sqlite3, WAL, version-ordered migrations)
-  widgets/      MCP Apps widget (ui://agent-discover/app.html), built to dist/widgets/app.html
+  widgets/      MCP Apps widget (ui://agent-discover/app.html) and the web dashboard (dashboard/), sharing
+                lib/ (DOM builder, badges, charts, schema form) and views/ (tester, plan card); built to
+                dist/widgets/app.html and dist/widgets/dashboard.{html,js,css}
 plugin/         Claude Code plugin (.mcp.json shim, skills, and one mod with no command hooks:
                 hooks/register.tsx + view.tsx = /discover pane, status entry, toasts, attention band,
                 prompt.context block)
@@ -45,11 +49,12 @@ Tool pinning with quarantine and re-approval (`pins.ts`), description hygiene (`
 
 ## UI surfaces
 
-There is no web dashboard (removed in 3.0, with the WebSocket and agent-desk support). Three surfaces:
+Four surfaces:
 
-- **Claude Code pane** (`plugin/hooks/register.tsx` + `view.tsx`, Claude Code 2.1.289+ function hooks): `/discover` opens it; tabs Servers (detail per server: quarantine diff + Approve, actions, health checked on open, usage, OAuth sign-in only once a server asked for it, tools + schemas, config keys with their value source; a secret is set with the CLI `agent-discover secret set <server> <KEY>` (`src/secret-cli.ts`), whose command the pane shows: panes have no masked input), Browse (search, install plan, POST /api/install), Logs, Audit; pending upstream questions on top. On the desktop surface it draws natively (figure tiles, tab buttons, list beside the open server from 72 columns, detail parts Overview/Tools/Config, Svg charts; a glance as a widget); one tree, branching on `surface` and `placement`. REST only, mutations with `X-Agent-Discover-Token` (`GET /api/token`, no Origin). View state in `$.state` (contract `plugin/types/index.d.ts`); the pane takes no secret values at all. Opened as a plain sidebar (no `closeOnEscape`), and `/discover` reports `isPlaced: false` with the reason. Every function that takes `$` must be a top-level declaration (`claude plugin validate` enforces it). Tests: `plugin/tests/*.test.ts` under `claude plugin test plugin`; the real CLI: `npm run e2e:claude` (`tests/e2e-claude/`, node-pty + xterm, scratch daemon and plugin copy, screenshots in `~/.claude/tmp/pane-shots/`, see CONTRIBUTING.md). Type-check with a tsconfig outside the folder (never `tsc -p plugin`, it emits .js into plugin/).
+- **Web dashboard** (`src/widgets/dashboard/`, served at `/` by `transport/dashboard.ts`): for Codex, Cursor, OpenCode, Aider, any browser. Hash routes `#/servers[/<name>[/tools|config]]`, `#/browse`, `#/logs`, `#/audit`; polls `/api/health|servers|metrics` every 3 s. Plain JS on `lib/dom.js` (text nodes only, no HTML strings). Mutations send the launch token embedded in the page (`<meta name="agent-discover-token">`); the guard admits only the daemon's own Origin. Secrets: a masked input outside any form (PUT `.../secrets/:key`), plus the CLI command. Tests: `npm run e2e:web` (Playwright, `tests/e2e-web/`, scratch daemon from `stage.ts`), screenshots `npm run dashboard:shots` → `docs/images/dashboard/`. Docs: `docs/DASHBOARD.md`.
+- **Claude Code pane** (`plugin/hooks/register.tsx` + `view.tsx`, Claude Code 2.1.289+ function hooks): `/discover` opens it; a header with counts and an Open in browser `Link` (only when `/api/health` reports `dashboard_url`; a loopback one is linked as `http://localhost`, the one plain-http host the desktop app links); tabs Servers (detail per server: quarantine diff + Approve and the actions on top, then one part at a time on every surface, hotkeys o/t/c/l: Overview (command, health checked on open, usage, OAuth sign-in only once a server asked for it), Tools (schemas), Config (keys with their value source), Logs (`/api/logs?server=`); a part's press lands the ring on its own button, above everything a part replaces; a server waiting for a secret opens on Config; a secret is set with the CLI `agent-discover secret set <server> <KEY>` (`src/secret-cli.ts`), whose command the pane shows: panes have no masked input), Browse (search, install plan, POST /api/install), Logs, Audit; pending upstream questions on top. On the desktop surface it draws natively (figure tiles, tab and part buttons, list beside the open server from 72 columns, Svg charts; a glance as a widget); one tree, branching on `surface` and `placement`. REST only, mutations with `X-Agent-Discover-Token` (`GET /api/token`, no Origin). View state in `$.state` (contract `plugin/types/index.d.ts`); the pane takes no secret values at all. Opened as a plain sidebar (no `closeOnEscape`), and `/discover` reports `isPlaced: false` with the reason. Every function that takes `$` must be a top-level declaration (`claude plugin validate` enforces it). Tests: `plugin/tests/*.test.ts` under `claude plugin test plugin`; the real CLI: `npm run e2e:claude` (`tests/e2e-claude/`, node-pty + xterm, scratch daemon and plugin copy, screenshots in `~/.claude/tmp/pane-shots/`, see CONTRIBUTING.md). Type-check with a tsconfig outside the folder (never `tsc -p plugin`, it emits .js into plugin/).
 - **MCP Apps widget** (`src/widgets/`): Claude Desktop, claude.ai, VS Code.
-- **Markdown text** of every meta tool result (`src/widgets/text.ts`) for every other host (OpenCode, Cursor, Codex). Fallbacks that need a person point at `/discover` or `AGENT_DISCOVER_ALLOW_UNCONFIRMED_INSTALL=1`, never at a URL.
+- **Markdown text** of every meta tool result (`src/widgets/text.ts`) for every other host (OpenCode, Cursor, Codex). Fallbacks that need a person point at `npx agent-discover dashboard`, `/discover` or `AGENT_DISCOVER_ALLOW_UNCONFIRMED_INSTALL=1`, never at a URL.
 
 ## Code Style
 
@@ -69,9 +74,11 @@ npm run build              # tsc + build the widget
 npm test                   # vitest (28 files, 240 tests; +9 e2e skipped unless AGENT_DISCOVER_E2E=1, +27 unless AGENT_DISCOVER_E2E_CLAUDE=1)
 npm run check              # typecheck + lint + format + test
 npm run bench:retrieval    # offline ranker bench; CI runs it with --check
-npm run plugin:check       # claude plugin validate + test (needs the claude CLI; 54 pane tests, terminal and desktop)
+npm run plugin:check       # claude plugin validate + test (needs the claude CLI; 81 pane tests, terminal and desktop)
 npm run e2e:claude         # the pane in the real Claude Code CLI (27 tests, ~10 min, screenshots; drive.ts to steer one by hand, with api and ask ops)
 npm run widgets:shots      # widget screenshots against real tool results
+npm run e2e:web            # the web dashboard in Chromium against a scratch daemon (AGENT_DISCOVER_E2E_WEB=1)
+npm run dashboard:shots    # dashboard screenshots into docs/images/dashboard
 ```
 
 ## Key APIs
@@ -79,7 +86,8 @@ npm run widgets:shots      # widget screenshots against real tool results
 Full reference: `docs/API.md`.
 
 - **MCP** (`/mcp`): `search_servers`, `install_server`, `enable_server`, `disable_server`, `server_status`, `search_tools`, `get_tool`, `call_tool`; prompts `discover`, `install`, `status`; resource `ui://agent-discover/app.html`; in native mode also `<server>__<tool>` for every enabled server.
-- **REST** (what the pane uses): `GET /api/health`, `GET /api/token`, `GET /api/status`; servers `GET|POST /api/servers`, `GET|PUT|DELETE /api/servers/:id`, `POST .../enable|disable|index|health|reset-errors|approve`, `GET .../trust|metrics|auth`, `POST .../auth`, `GET|PUT|DELETE .../secrets[/:key]`; `GET /api/metrics`; `GET /api/audit`; `GET /api/browse`, `GET /api/install/plan`, `POST /api/install`; `GET /api/registry`, `POST /api/registry/sync`; `GET /api/logs`; `GET /api/elicitations`, `POST /api/elicitations/:id/respond`; `GET /oauth/callback`.
+- **Web**: `GET /` (dashboard, token embedded), `/dashboard.js`, `/dashboard.css`.
+- **REST** (what the pane and the dashboard use): `GET /api/health` (+ `dashboard_url`), `GET /api/token`, `GET /api/status`; servers `GET|POST /api/servers`, `GET|PUT|DELETE /api/servers/:id`, `POST .../enable|disable|index|health|reset-errors|approve|call`, `GET .../trust|metrics|auth`, `POST .../auth`, `GET|PUT|DELETE .../secrets[/:key]`; `GET /api/metrics`; `GET /api/audit`; `GET /api/browse`, `GET /api/install/plan`, `POST /api/install`; `GET /api/registry`, `POST /api/registry/sync`; `GET /api/logs?kind=&server=`; `GET /api/elicitations`, `POST /api/elicitations/:id/respond`; `GET /oauth/callback`.
 
 ## DB
 

@@ -4,10 +4,12 @@
 //   - Host must exactly equal one of the loopback names with the daemon's
 //     port (localhost:P, 127.0.0.1:P, [::1]:P), plus the bound host when the
 //     operator binds elsewhere. Defeats DNS rebinding.
-//   - Any Origin is rejected, loopback ones included: only browsers send it
-//     and no browser page is a caller (the pane and the shim are non-browser
-//     clients; the OAuth callback is a top-level GET navigation, which
-//     carries none). No CORS headers, so no page can read a response.
+//   - An Origin is admitted only when it is the daemon's own origin
+//     (`http://<Host>`): the web dashboard it serves at `/`. Every other
+//     origin, other loopback ports included, is rejected, and so is any
+//     Origin on /mcp (no page is an MCP client). No CORS headers,
+//     so no other page can read a response. Mutations also need the
+//     per-launch token (token.ts), which only the dashboard page carries.
 //   - Requests with a body on POST/PUT/PATCH/DELETE must be application/json,
 //     so CORS-safelisted form posts never reach a handler.
 // =============================================================================
@@ -28,6 +30,9 @@ function reject(res: ServerResponse, status: number, error: string): void {
   res.end(JSON.stringify({ error }));
 }
 
+const isMcp = (req: IncomingMessage) =>
+  new URL(req.url ?? '/', 'http://localhost').pathname === '/mcp';
+
 export function createRequestGuard(port: number, bindHost = '127.0.0.1'): RequestGuard {
   const names = new Set(LOOPBACK);
   if (!['0.0.0.0', '::', '[::]'].includes(bindHost)) {
@@ -42,7 +47,11 @@ export function createRequestGuard(port: number, bindHost = '127.0.0.1'): Reques
       reject(res, 403, 'Forbidden host');
       return true;
     }
-    if (req.headers.origin !== undefined) {
+    const origin = req.headers.origin;
+    if (
+      origin !== undefined &&
+      (isMcp(req) || origin.toLowerCase() !== `http://${req.headers.host}`.toLowerCase())
+    ) {
       reject(res, 403, 'Forbidden origin');
       return true;
     }

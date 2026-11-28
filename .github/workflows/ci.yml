@@ -40,6 +40,9 @@ jobs:
       - run: npm run format:check
       - run: npm test
       - run: npm run bench:retrieval -- --check
+      - name: Web dashboard e2e (Playwright)
+        if: matrix.node-version == 22
+        run: npx playwright install --with-deps chromium && node tests/e2e-web/run.mjs
 
   publish:
     needs: check

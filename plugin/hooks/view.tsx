@@ -1,10 +1,11 @@
 // Trees for the /discover pane and the attention band. Pure: state in, elements out;
 // the actions come from register.tsx. One tree for every surface, branching on
-// `surface` only where the layout differs. Terminal: laid out for the docked sidebar
-// first (about 38 to 70 columns): a one-line tab bar, two-line rows (one line from 90
-// columns), labels beside wrapping values. Desktop: figure tiles, native tab buttons,
-// the list beside the open server from 72 columns, the detail in parts, Svg charts;
-// as a widget, a glance.
+// `surface` only where the layout differs. A server's detail is drawn in parts
+// (Overview, Tools, Config, Logs) everywhere, each on a hotkey. Terminal: laid out for
+// the docked sidebar first (about 38 to 70 columns): a counts line, a one-line tab bar,
+// two-line rows (one line from 90 columns), labels beside wrapping values. Desktop:
+// figure tiles, native tab buttons, the list beside the open server from 72 columns,
+// Svg charts; as a widget, a glance.
 import type { Elements, RenderElement } from 'claude-code';
 
 import type {
@@ -78,7 +79,6 @@ export type Actions = {
   newerAudit: () => void;
   /** A question's field changed: recorded as typed or picked. */
   answer: (id: string, field: string, value: string) => void;
-  /** Enter in a question's field: the ring goes to what is still missing, else Accept. */
   /** A question field sent with Enter: recorded, then the ring goes to what is left to fill. */
   next: (id: string, field: string, value: string) => void;
   /** Typed into a field that only counts once sent (Search, a filter, a new secret's name). */
@@ -302,18 +302,11 @@ const SOURCE_TONE: Record<AgentDiscoverConfigKey['source'], string | undefined> 
   value: undefined,
   missing: WARN,
 };
-const CHECK: Record<string, [string, string | undefined]> = {
-  pass: ['✓', OK],
-  fail: ['✗', BAD],
-  error: ['?', WARN],
-  skipped: ['–', undefined],
-};
-/** What each provenance check (src/domain/provenance.ts) looks at, in words. */
-const CHECK_NAME: Record<string, string> = {
-  registry_namespace: 'registry namespace',
-  npm_mcp_name: 'the npm package names this server',
-  pypi_mcp_name: 'the PyPI package names this server',
-  oci_label: 'the image label names this server',
+/** A consent fact's level (planView in src/widgets/plan-view.ts): its mark and tone. */
+const LEVEL: Record<string, [string, string | undefined]> = {
+  ok: ['✓', OK],
+  warn: ['!', WARN],
+  info: ['·', undefined],
 };
 
 /* eslint-disable no-control-regex */
@@ -346,8 +339,6 @@ export function printable(s: string, isVisible = false): string {
 const color = (c: string | false | undefined) => (c ? { color: c } : {});
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const pad2 = (n: number) => String(n).padStart(2, '0');
-const human = (id: string) => CHECK_NAME[id] ?? id.replace(/_/g, ' ');
-/** One line of at most `n` columns, an ellipsis where it was cut. */
 /** Columns one character takes in a terminal: 0 for marks and joiners, 2 for wide ones. */
 function charCols(ch: string): number {
   const c = ch.codePointAt(0)!;
@@ -366,8 +357,11 @@ function charCols(ch: string): number {
 }
 /** Display columns of a text. */
 export const cols = (s: string) => [...s].reduce((n, ch) => n + charCols(ch), 0);
+/** Outside text on one line: a newline or tab in it would break the row it is drawn in. */
+const oneLine = (s: string) => s.replace(/\s+/g, ' ').trim();
 /** One line of at most `n` columns, an ellipsis where it was cut. */
-export function clip(s: string, n: number): string {
+export function clip(text: string, n: number): string {
+  const s = oneLine(text);
   if (cols(s) <= n) return s;
   let out = '';
   let used = 0;
@@ -379,13 +373,19 @@ export function clip(s: string, n: number): string {
   }
   return `${out}…`;
 }
-/** The facts that fit `n` columns whole, joined with ` · `; one that does not fit is dropped. */
+/**
+ * The facts that fit `n` columns, joined with ` · `, in order: the first that does not fit whole
+ * is cut where it reaches the edge (when a word or so of it fits), and the rest dropped.
+ */
 export function fitFacts(facts: string[], n: number): string {
   let out = '';
-  for (const f of facts) {
+  for (const f of facts.map(oneLine).filter(Boolean)) {
     const next = out ? `${out} · ${f}` : f;
     if (cols(next) <= n) out = next;
-    else if (!out) return clip(f, n);
+    else {
+      const room = n - cols(out) - (out ? 3 : 0);
+      return room >= 8 ? (out ? `${out} · ${clip(f, room)}` : clip(f, room)) : out;
+    }
   }
   return out;
 }
@@ -406,7 +406,6 @@ export function time(ts: string, now = new Date(), withSeconds = false): string 
     : `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${clock}`;
 }
 
-/** Time left as m:ss. */
 /** How long something took: ms below a second, then seconds, then minutes and seconds. */
 export function duration(ms: number): string {
   if (ms < 1_000) return `${ms} ms`;
@@ -415,6 +414,7 @@ export function duration(ms: number): string {
   return `${Math.floor(s / 60)} min ${s % 60} s`;
 }
 
+/** Time left as m:ss. */
 const left = (ms: number) => {
   const s = Math.max(0, Math.round(ms / 1000));
   return `${Math.floor(s / 60)}:${pad2(s % 60)}`;
@@ -575,7 +575,6 @@ function SecretCommand({
         <Button
           key={`seccopy:${secret}`}
           label="Copy command"
-          plain
           onPress={() => on.copySecretCommand(command, secret)}
         />
       </Box>
@@ -615,12 +614,15 @@ function Marked({
   mark,
   tone,
   text,
+  detail = null,
   dim = true,
 }: {
   el: El;
   mark: string;
   tone: string | undefined;
   text: string;
+  /** Said after the text, dim. */
+  detail?: string | null;
   /** Untoned text is drawn dim unless this is false. */
   dim?: boolean;
 }) {
@@ -631,7 +633,10 @@ function Marked({
         <Text {...color(tone)}>{mark}</Text>
       </Box>
       <Box flexShrink={1}>
-        <Text {...(tone === undefined && dim ? { dimColor: true } : color(tone))}>{text}</Text>
+        <Text>
+          <Text {...(tone === undefined && dim ? { dimColor: true } : color(tone))}>{text}</Text>
+          {detail ? <Text dimColor>: {detail}</Text> : null}
+        </Text>
       </Box>
     </Box>
   );
@@ -790,7 +795,7 @@ export function Pane(p: PaneProps) {
       plan: p.plan,
     }),
   );
-  const { Box, Text, Button, Code, Progress } = el;
+  const { Box, Text, Button, Code, Link, Progress } = el;
   const selects = new Set([
     'audit-action',
     ...snap.elicitations.flatMap((q) =>
@@ -819,6 +824,10 @@ export function Pane(p: PaneProps) {
   // One line from 38 columns up: shorter gaps, then shorter words, as the pane narrows.
   const isNarrow = p.columns < 52;
   const isTight = p.columns < 42;
+  // The daemon's web dashboard, when it serves one: a link the person opens.
+  const web = snap.dashboard ? (
+    <Link key="dashboard" href={snap.dashboard} label="Open in browser" />
+  ) : null;
   // Desktop draws its native buttons: the open tab is the primary one.
   const tabs = isDesktop ? (
     <Box flexWrap="wrap" columnGap={1} rowGap={1}>
@@ -838,6 +847,7 @@ export function Pane(p: PaneProps) {
         dimColor
         onPress={on.refresh}
       />
+      {web}
     </Box>
   ) : (
     <Box flexWrap="wrap" columnGap={isNarrow ? 1 : 2}>
@@ -909,7 +919,10 @@ export function Pane(p: PaneProps) {
           editing={p.editing}
           port={port}
           columns={isBeside ? p.columns - listWidth(p.columns) - 2 : p.columns}
-          section={isDesktop ? p.section : null}
+          section={p.section}
+          logs={p.logs}
+          hasHotkeys={!isTyping}
+          isDesktop={isDesktop}
           isBeside={isBeside}
         />
       ) : (
@@ -944,7 +957,8 @@ export function Pane(p: PaneProps) {
         columns={p.columns}
       />
     );
-  else if (route.tab === 'logs') body = <Logs el={el} on={on} fields={fields} logs={p.logs} />;
+  else if (route.tab === 'logs')
+    body = <Logs el={el} on={on} fields={fields} logs={p.logs} server={null} />;
   else body = <Audit el={el} on={on} fields={fields} audit={p.audit} />;
   // Desktop, wide: the list stays on the left, the open server (or the overview) on the right.
   if (isBeside && route.tab === 'servers' && snap.servers.length > 0)
@@ -969,7 +983,7 @@ export function Pane(p: PaneProps) {
 
   return (
     <Box flexDirection="column" gap={1} width={p.columns}>
-      {isDesktop && <Stats el={el} snap={snap} />}
+      {isDesktop ? <Stats el={el} snap={snap} /> : <Counts el={el} snap={snap} web={web} />}
       <Box flexDirection="column">
         {tabs}
         {/* One status line under the tabs: the action in flight, else its outcome, else the
@@ -1132,7 +1146,6 @@ function Servers({
         />
       </Box>
     );
-  const enabled = servers.filter((s) => s.enabled && !s.quarantined).length;
   // In the drawn order; a server the order does not know yet goes last.
   const sorted = [
     ...order.flatMap((n) => servers.filter((s) => s.name === n)),
@@ -1186,66 +1199,59 @@ function Servers({
   // A wide pane has room for a row on one line: the facts beside the state.
   const isWide = columns >= 90;
   const nameWidth = Math.min(28, Math.max(10, ...servers.map((s) => cols(s.name) + 3)));
+  // The states in one column when it fits beside the names.
+  const isAligned = columns >= nameWidth + 13;
   return (
-    <Box flexDirection="column" gap={1}>
-      <Text wrap="truncate">
-        <Text bold>{plural(servers.length, 'MCP server')}</Text>
-        <Text dimColor> · {enabled} enabled</Text>
-        {snap.attention.length > 0 && (
-          <Text color={WARN}> · {snap.attention.length} to review</Text>
-        )}
-      </Text>
-      <Box flexDirection="column">
-        {sorted.map((s) => {
-          const st = state(s);
-          // What needs a look first: a narrow pane drops the facts at the end, never the why.
-          const facts = [
-            s.missing.length
-              ? `needs ${s.missing.join(', ')}: its secret command is in its detail`
-              : '',
-            st === 'quarantined'
-              ? s.kept
-                ? 'kept off: its tools changed'
-                : `its tools changed: blocked until you review them`
-              : '',
-            st === 'unhealthy' ? 'failing its health check' : '',
-            s.registry_status === 'deleted' ? 'removed from the registry' : '',
-            plural(s.tool_count, 'tool'),
-            s.error_count ? plural(s.error_count, 'error') : '',
-            s.description,
-          ].filter(Boolean);
-          const tone = s.kept ? undefined : TONE[st];
-          const factText = (
-            <Text dimColor wrap="truncate">
-              {fitFacts(facts, Math.max(8, isWide ? columns - nameWidth - 16 : columns - 2))}
-            </Text>
-          );
-          return (
-            <Box key={`row:${s.name}`} flexDirection="column">
-              <Box columnGap={1}>
-                <Box flexShrink={1} {...(isWide ? { width: nameWidth } : {})}>
-                  <Button
-                    key={`open:${s.name}`}
-                    label={`${MARK[st]} ${clip(s.name, Math.max(8, columns - cols(st) - 3))}`}
-                    plain
-                    onPress={() => on.open(s.name)}
-                  >
-                    <Text {...color(tone)}>{MARK[st]}</Text>{' '}
-                    {clip(s.name, Math.max(8, columns - cols(st) - 3))}
-                  </Button>
-                </Box>
-                <Box flexShrink={0}>
-                  <Text {...color(tone)} {...(tone ? {} : { dimColor: true })}>
-                    {isWide ? st.padEnd(12) : st}
-                  </Text>
-                </Box>
-                {isWide && <Box flexShrink={1}>{factText}</Box>}
+    <Box flexDirection="column">
+      {sorted.map((s) => {
+        const st = state(s);
+        // What needs a look first: a narrow pane drops the facts at the end, never the why.
+        const facts = [
+          s.missing.length
+            ? `needs ${s.missing.join(', ')}: its secret command is in its detail`
+            : '',
+          st === 'quarantined'
+            ? s.kept
+              ? 'kept off: its tools changed'
+              : `its tools changed: blocked until you review them`
+            : '',
+          st === 'unhealthy' ? 'failing its health check' : '',
+          s.registry_status === 'deleted' ? 'removed from the registry' : '',
+          plural(s.tool_count, 'tool'),
+          s.error_count ? plural(s.error_count, 'failed check') : '',
+          s.description,
+        ].filter(Boolean);
+        const tone = s.kept ? undefined : TONE[st];
+        const factText = (
+          <Text dimColor wrap="truncate">
+            {fitFacts(facts, Math.max(8, isWide ? columns - nameWidth - 16 : columns - 2))}
+          </Text>
+        );
+        return (
+          <Box key={`row:${s.name}`} flexDirection="column">
+            <Box columnGap={1}>
+              <Box flexShrink={1} {...(isAligned ? { width: nameWidth } : {})}>
+                <Button
+                  key={`open:${s.name}`}
+                  label={`${MARK[st]} ${clip(s.name, Math.max(8, columns - cols(st) - 3))}`}
+                  plain
+                  onPress={() => on.open(s.name)}
+                >
+                  <Text {...color(tone)}>{MARK[st]}</Text>{' '}
+                  {clip(s.name, Math.max(8, columns - cols(st) - 3))}
+                </Button>
               </Box>
-              {!isWide && <Box paddingLeft={2}>{factText}</Box>}
+              <Box flexShrink={0}>
+                <Text {...color(tone)} {...(tone ? {} : { dimColor: true })}>
+                  {isWide ? st.padEnd(12) : st}
+                </Text>
+              </Box>
+              {isWide && <Box flexShrink={1}>{factText}</Box>}
             </Box>
-          );
-        })}
-      </Box>
+            {!isWide && <Box paddingLeft={2}>{factText}</Box>}
+          </Box>
+        );
+      })}
     </Box>
   );
 }
@@ -1260,9 +1266,37 @@ function totals(snap: AgentDiscoverSnapshot) {
     servers: servers.length,
     enabled: servers.filter((s) => s.enabled && !s.quarantined).length,
     tools: servers.reduce((n, s) => n + s.tool_count, 0),
-    errors: servers.reduce((n, s) => n + s.error_count, 0),
+    /** Health checks failed in a row (error_count), summed. */
+    failedChecks: servers.reduce((n, s) => n + s.error_count, 0),
     review: snap.attention.length + servers.filter((s) => s.missing.length).length,
   };
+}
+
+/** The terminal's header: what is in use and what needs a look; the dashboard link beside. */
+function Counts({
+  el,
+  snap,
+  web,
+}: {
+  el: El;
+  snap: AgentDiscoverSnapshot;
+  web: RenderElement | null;
+}) {
+  const { Box, Text } = el;
+  const t = totals(snap);
+  return (
+    <Box flexWrap="wrap" columnGap={2} justifyContent="space-between">
+      <Text wrap="truncate">
+        <Text bold>MCP servers</Text>
+        <Text dimColor>
+          {' '}
+          {t.enabled}/{t.servers} enabled
+        </Text>
+        {t.review > 0 && <Text color={WARN}> · {t.review} to review</Text>}
+      </Text>
+      {web}
+    </Box>
+  );
 }
 
 /** Desktop's header: one tile a figure, a red or amber one only when it needs a look. */
@@ -1274,7 +1308,7 @@ function Stats({ el, snap }: { el: El; snap: AgentDiscoverSnapshot }) {
     ['Servers', String(t.servers), undefined],
     ['Enabled', `${t.enabled}/${t.servers}`, t.enabled ? OK : undefined],
     ['Tools', String(t.tools), undefined],
-    ['Errors', String(t.errors), t.errors ? BAD : undefined],
+    ['Failed checks', String(t.failedChecks), t.failedChecks ? BAD : undefined],
     ...(t.review ? [['To review', String(t.review), WARN] as [string, string, string]] : []),
   ];
   return (
@@ -1300,17 +1334,17 @@ function Stats({ el, snap }: { el: El; snap: AgentDiscoverSnapshot }) {
   );
 }
 
-/** Desktop, no server open: the tools each server brings and its errors, and what to review. */
+/** Desktop, no server open: the tools each server brings and what to review. */
 function Overview({ el, snap }: { el: El; snap: AgentDiscoverSnapshot }) {
   const { Box, Text, Svg } = el;
   const servers = sortServers(snap.servers);
   return (
     <Box flexDirection="column" gap={1}>
-      <Heading el={el} title="Tools per server" aside="errors in red" />
+      <Heading el={el} title="Tools per server" />
       {Svg ? (
         <Svg
           source={barChart(
-            servers.map((s) => ({ label: s.name, value: s.tool_count, bad: s.error_count })),
+            servers.map((s) => ({ label: s.name, value: s.tool_count })),
             'tools',
           )}
           alt={`Tools per server: ${servers.map((s) => `${s.name} ${s.tool_count}`).join(', ')}`}
@@ -1329,7 +1363,7 @@ function Overview({ el, snap }: { el: El; snap: AgentDiscoverSnapshot }) {
   );
 }
 
-/** A minimized pane (desktop widget): servers in use, tools, errors, what needs a look. */
+/** A minimized pane (desktop widget): servers in use, tools, failed checks, what needs a look. */
 export function Glance({ el, snap }: { el: El; snap: AgentDiscoverSnapshot }) {
   const { Box, Text } = el;
   if (!snap.isUp)
@@ -1349,7 +1383,7 @@ export function Glance({ el, snap }: { el: El; snap: AgentDiscoverSnapshot }) {
         </Text>
         <Text dimColor> enabled · {plural(t.tools, 'tool')}</Text>
       </Text>
-      {t.errors > 0 && <Text color={BAD}>{plural(t.errors, 'error')}</Text>}
+      {t.failedChecks > 0 && <Text color={BAD}>{plural(t.failedChecks, 'failed check')}</Text>}
       {snap.attention.map((name) => (
         <Text key={`glance:${name}`} color={WARN} wrap="truncate">
           ! {name} needs a look
@@ -1370,8 +1404,13 @@ type DetailProps = ViewProps & {
   /** The daemon's port when it is not the default, for the commands the pane shows. */
   port: string | null;
   columns: number;
-  /** The part shown (desktop), or null for all of it in one column (terminal). */
-  section: AgentDiscoverSection | null;
+  /** The part shown. */
+  section: AgentDiscoverSection;
+  /** The recent calls loaded last: the Logs part draws them when they are this server's. */
+  logs: AgentDiscoverLogs | null;
+  /** The parts take their hotkeys (not while a field takes the keys). */
+  hasHotkeys: boolean;
+  isDesktop: boolean;
   /** Drawn beside the server list (a wide desktop pane): closes instead of going back. */
   isBeside: boolean;
 };
@@ -1390,6 +1429,9 @@ function Detail({
   port,
   columns,
   section,
+  logs,
+  hasHotkeys,
+  isDesktop,
   isBeside,
 }: DetailProps) {
   const { Box, Text, Button, Input, Link, Svg } = el;
@@ -1510,7 +1552,7 @@ function Detail({
         <Button key="health" label="Check health" onPress={() => on.health(d.name)} />
         <Button key="reindex" label="Re-index" onPress={() => on.reindex(d.name)} />
         {d.error_count > 0 && (
-          <Button key="reset" label="Reset errors" onPress={() => on.resetErrors(d.name)} />
+          <Button key="reset" label="Reset count" onPress={() => on.resetErrors(d.name)} />
         )}
         {!isAsked && (
           <Button
@@ -1586,18 +1628,11 @@ function Detail({
               {l}
             </Text>
           ))}
+          {d.error_count > 0 && value(`${plural(d.error_count, 'failed check')} in a row`, BAD)}
         </Fact>
         <Fact el={el} label="Calls">
           {value(usage)}
         </Fact>
-        {d.error_count > 0 && (
-          <Fact el={el} label="Errors">
-            {value(
-              `${plural(d.error_count, 'error')} since the last reset (failed calls and connections)`,
-              BAD,
-            )}
-          </Fact>
-        )}
       </Box>
 
       {d.auth && (
@@ -1639,7 +1674,6 @@ function Detail({
         </Box>
       )}
       <Box flexDirection="column">
-        <Heading el={el} title="Tools" aside={String(d.tools.length)} />
         {d.tools.length === 0 && <Text dimColor>Not indexed yet: Re-index lists them.</Text>}
         {d.tools.map((t) => {
           const m = d.metrics.find((x) => x.tool === t.name);
@@ -1695,8 +1729,11 @@ function Detail({
   );
   const config = (
     <Box key="d-config" flexDirection="column">
-      <Heading el={el} title="Configuration" aside="(values are never shown)" />
-      {d.config.length === 0 && <Text dimColor>No env vars, headers or secrets.</Text>}
+      <Text dimColor>
+        {d.config.length
+          ? 'Where each value comes from; the values are never shown.'
+          : 'No env vars, headers or secrets.'}
+      </Text>
       {d.config.map((c) => (
         <Box key={`cfg:${c.kind}:${c.key}`} flexDirection="column">
           <Box flexWrap="wrap" columnGap={1}>
@@ -1783,30 +1820,54 @@ function Detail({
       )}
     </Box>
   );
-  const parts: [AgentDiscoverSection, string][] = [
-    ['overview', 'Overview'],
-    ['tools', `Tools ${d.tools.length}`],
-    ['config', `Config ${d.config.length}`],
+  const parts: [AgentDiscoverSection, string, string][] = [
+    ['overview', 'Overview', 'o'],
+    ['tools', `Tools ${d.tools.length}`, 't'],
+    ['config', `Config ${d.config.length}`, 'c'],
+    ['logs', 'Logs', 'l'],
   ];
+  // Drawn as the tabs are: desktop's native buttons, the open one primary; the terminal's
+  // plain hotkey labels, the open one underlined.
+  const bar = (
+    <Box flexWrap="wrap" columnGap={isDesktop || columns < 52 ? 1 : 2}>
+      {parts.map(([part, label, hotkey]) => {
+        const isOpen = part === section;
+        const press = {
+          key: `section:${part}`,
+          label,
+          ...(hasHotkeys ? { hotkey } : {}),
+          onPress: () => on.section(part),
+        };
+        return isDesktop ? (
+          <Button {...press} {...(isOpen ? { variant: 'primary' as const } : { dimColor: true })} />
+        ) : (
+          <Button {...press} plain {...(isOpen ? {} : { dimColor: true })}>
+            {isOpen ? (
+              <Text bold underline>
+                {label}
+              </Text>
+            ) : (
+              label
+            )}
+          </Button>
+        );
+      })}
+    </Box>
+  );
 
   return (
     <Box flexDirection="column" gap={1}>
       {head}
-      {section === null
-        ? [facts, tools, config]
-        : [
-            <Box key="d-parts" flexWrap="wrap" columnGap={1}>
-              {parts.map(([part, label]) => (
-                <Button
-                  key={`section:${part}`}
-                  label={label}
-                  {...(part === section ? { variant: 'primary' as const } : { dimColor: true })}
-                  onPress={() => on.section(part)}
-                />
-              ))}
-            </Box>,
-            section === 'overview' ? facts : section === 'tools' ? tools : config,
-          ]}
+      {bar}
+      {section === 'overview' ? (
+        facts
+      ) : section === 'tools' ? (
+        tools
+      ) : section === 'config' ? (
+        config
+      ) : (
+        <Logs el={el} on={on} fields={fields} logs={logs} server={d.name} />
+      )}
     </Box>
   );
 }
@@ -1889,7 +1950,7 @@ function Browse({ el, on, fields, browse, plan, port, columns }: BrowseProps) {
                 )}
                 <Box paddingLeft={2}>
                   <Text dimColor wrap="truncate">
-                    {facts.join(' · ')}
+                    {fitFacts(facts, Math.max(12, columns - 4))}
                   </Text>
                 </Box>
               </Box>
@@ -1912,48 +1973,10 @@ function Plan({
   const runs = plan.command
     ? [plan.command, ...plan.args].map(quote).join(' ')
     : `${plan.url ?? ''} (${plan.transport})`;
-  const facts: [string, string | undefined, string][] = [
-    ...(plan.command
-      ? [
-          plan.pinned
-            ? (['·', undefined, `version fixed at ${plan.version ?? 'the one shown'}`] as [
-                string,
-                undefined,
-                string,
-              ])
-            : (['!', WARN, 'version not pinned: it can change'] as [string, string, string]),
-        ]
-      : []),
-    ...(plan.publisher
-      ? [
-          ['✓', OK, `publisher ${plan.publisher}, verified by the MCP Registry`] as [
-            string,
-            string,
-            string,
-          ],
-        ]
-      : []),
-    ...(plan.registry_status && plan.registry_status !== 'active'
-      ? [['!', WARN, `registry status ${plan.registry_status}`] as [string, string, string]]
-      : []),
-    ...plan.checks.map((c): [string, string | undefined, string] => {
-      const [mark, tone] = CHECK[c.status] ?? ['·', undefined];
-      const what = human(c.id);
-      return [
-        mark,
-        tone,
-        c.status === 'error'
-          ? `could not check that ${what}${c.detail ? `: ${c.detail}` : ''}`
-          : `${what}${c.detail ? `: ${c.detail}` : ''}`,
-      ];
-    }),
-    ...(plan.repository
-      ? [['·', undefined, `source ${plan.repository}`] as [string, undefined, string]]
-      : []),
-  ];
-  // The Needs list and the version fact say these already.
-  const warnings = plan.warnings.filter(
-    (w) => !/^requires \S+ /.test(w) && !(plan.pinned === false && /version is not pinned/.test(w)),
+  // The daemon's own consent view, as every surface shows it; a warning the Needs list or the
+  // version fact says already is left out.
+  const facts = plan.facts.filter(
+    (f) => f.label !== 'Warning' || !/^requires \S+ |version is not pinned/.test(f.detail ?? ''),
   );
   // Typed here: what is not secret. A secret is set with the CLI once the server is installed.
   const missing = plan.requirements.filter(
@@ -1974,17 +1997,24 @@ function Plan({
         </Text>
       </Box>
       <Box flexDirection="column">
-        <Text dimColor>{plan.command ? 'Runs on this machine' : 'Connects to'}</Text>
+        <Text dimColor>{plan.command ? 'Runs on this machine, as you' : 'Connects to'}</Text>
         <Code source={runs} language="shell" />
       </Box>
       <Box flexDirection="column">
         <Heading el={el} title="Checks" />
-        {facts.map(([mark, tone, text]) => (
-          <Marked key={`fact:${text}`} el={el} mark={mark} tone={tone} text={text} />
+        {facts.map((f) => (
+          <Marked
+            key={`fact:${f.label}:${f.detail ?? ''}`}
+            el={el}
+            mark={LEVEL[f.level]?.[0] ?? '·'}
+            tone={LEVEL[f.level]?.[1]}
+            text={f.label}
+            detail={f.detail}
+          />
         ))}
-        {warnings.map((w) => (
-          <Marked key={`warn:${w}`} el={el} mark="!" tone={WARN} text={w} />
-        ))}
+        {plan.repository && (
+          <Marked el={el} mark="·" tone={undefined} text="Source" detail={plan.repository} />
+        )}
         {plan.blocked && <Marked el={el} mark="✗" tone={BAD} text={plan.blocked} />}
       </Box>
       {plan.requirements.length > 0 && (
@@ -2073,17 +2103,24 @@ function Plan({
   );
 }
 
-function Logs({ el, on, logs }: ViewProps & { logs: AgentDiscoverLogs | null }) {
+/** Recent calls: of every server (the tab, charted per server on desktop), or of one (its detail). */
+function Logs({
+  el,
+  on,
+  logs: loaded,
+  server,
+}: ViewProps & { logs: AgentDiscoverLogs | null; server: string | null }) {
   const { Box, Text, Button, Progress, Svg } = el;
+  // What was loaded last may be another view's calls: those are no answer here.
+  const logs = loaded?.server === server ? loaded : null;
+  const call = (e: AgentDiscoverLogs['entries'][number]) =>
+    server === null ? `${e.server}/${e.tool}` : e.tool;
   const byServer = new Map<string, { value: number; bad: number }>();
-  for (const e of logs?.entries ?? []) {
+  for (const e of server === null ? (logs?.entries ?? []) : []) {
     const n = byServer.get(e.server) ?? { value: 0, bad: 0 };
     byServer.set(e.server, { value: n.value + 1, bad: n.bad + (e.error ? 1 : 0) });
   }
-  const callWidth = Math.max(
-    0,
-    ...(logs?.entries ?? []).map((e) => e.server.length + e.tool.length + 1),
-  );
+  const callWidth = Math.max(0, ...(logs?.entries ?? []).map((e) => cols(call(e))));
   return (
     <Box flexDirection="column" gap={1}>
       <Box columnGap={2}>
@@ -2106,14 +2143,18 @@ function Logs({ el, on, logs }: ViewProps & { logs: AgentDiscoverLogs | null }) 
       <Box flexDirection="column">
         {!logs && <Progress label="Recent calls" valueText="loading…" />}
         {logs?.entries.length === 0 && (
-          <Text dimColor>No calls yet. Tool calls through agent-discover show here.</Text>
+          <Text dimColor>
+            {server === null
+              ? 'No calls yet. Tool calls through agent-discover show here.'
+              : `No calls to ${server} yet.`}
+          </Text>
         )}
         {logs?.entries.map((e) => (
           <Box key={`log:${e.id}`} flexDirection="column">
             <Text wrap="truncate">
               <Text dimColor>{time(e.time, new Date(), true)} </Text>
               <Text {...color(e.error ? BAD : undefined)}>
-                {e.error ? '✗' : '✓'} {`${e.server}/${e.tool}`.padEnd(callWidth)}
+                {e.error ? '✗' : '✓'} {call(e).padEnd(callWidth)}
               </Text>
               <Text dimColor> {duration(e.ms).padStart(8)}</Text>
             </Text>

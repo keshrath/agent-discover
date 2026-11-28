@@ -30,6 +30,12 @@ export interface LogEntry {
   kind: LogKind;
 }
 
+/** Entries of one kind and/or one server; both optional. */
+export interface LogFilter {
+  kind?: LogKind;
+  server?: string;
+}
+
 export class LogService {
   private readonly buffer: LogEntry[] = [];
   private readonly max: number;
@@ -96,14 +102,19 @@ export class LogService {
     }
   }
 
-  list(limit = 100, offset = 0, kind?: LogKind): LogEntry[] {
-    const filtered = kind ? this.buffer.filter((e) => e.kind === kind) : this.buffer;
-    const reversed = [...filtered].reverse();
-    return reversed.slice(offset, offset + limit);
+  list(limit = 100, offset = 0, filter: LogFilter = {}): LogEntry[] {
+    return this.matching(filter)
+      .reverse()
+      .slice(offset, offset + limit);
   }
 
-  count(kind?: LogKind): number {
-    if (!kind) return this.buffer.length;
-    return this.buffer.reduce((n, e) => n + (e.kind === kind ? 1 : 0), 0);
+  count(filter: LogFilter = {}): number {
+    return this.matching(filter).length;
+  }
+
+  private matching({ kind, server }: LogFilter): LogEntry[] {
+    return this.buffer.filter(
+      (e) => (!kind || e.kind === kind) && (!server || e.server === server),
+    );
   }
 }

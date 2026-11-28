@@ -156,7 +156,7 @@ export function serverStatusText(r: Outputs['server_status']): string {
   if (quarantined)
     lines.push(
       '',
-      'Quarantined servers changed their tools since approval: `enable_server` asks the user to review and approve, or they do it in Claude Code with `/discover`.',
+      'Quarantined servers changed their tools since approval: `enable_server` asks the user to review and approve, or they do it in the web dashboard (`npx agent-discover dashboard`) or in Claude Code with `/discover`.',
     );
   return lines.join('\n');
 }
@@ -227,7 +227,7 @@ export function installServerText(r: Outputs['install_server']): string {
         `Not installed: this client cannot show the confirmation prompt that install_server needs.`,
         ...(r.plan ? ['', '```', installPlanText(r.plan), '```'] : []),
         '',
-        `In Claude Code the user can install it with \`/discover ${r.plan?.package ?? r.name}\`; elsewhere an operator can set AGENT_DISCOVER_ALLOW_UNCONFIRMED_INSTALL=1.`,
+        `The user can install it from the web dashboard (\`npx agent-discover dashboard\`, Browse) or in Claude Code with \`/discover ${r.plan?.package ?? r.name}\`; or an operator sets AGENT_DISCOVER_ALLOW_UNCONFIRMED_INSTALL=1.`,
       ].join('\n');
   }
 }
@@ -236,7 +236,7 @@ export function getToolText(r: Outputs['get_tool']): string {
   if (!r.found)
     return `No indexed tool ${code(`${r.server} / ${r.tool}`)}. \`search_tools\` lists what exists.`;
   if (r.quarantined)
-    return `${code(r.server)} is quarantined: its tools changed since approval, so the definition of ${code(r.tool)} is withheld. The user re-approves with \`enable_server\` or in Claude Code with \`/discover\`.`;
+    return `${code(r.server)} is quarantined: its tools changed since approval, so the definition of ${code(r.tool)} is withheld. The user re-approves with \`enable_server\`, in the web dashboard (\`npx agent-discover dashboard\`) or in Claude Code with \`/discover\`.`;
   const how = r.exposed
     ? `Call it directly as ${code(r.name ?? r.tool)}.`
     : `Call it with \`call_tool\` {server: "${r.server}", tool: "${r.tool}", arguments}.`;

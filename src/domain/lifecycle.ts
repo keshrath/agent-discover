@@ -464,7 +464,7 @@ export class ServerLifecycle {
         ].filter(Boolean)
       : [];
     return new RegistryError(
-      `Server "${server.name}" is quarantined: its tools changed since they were approved${parts.length ? ` (${parts.join('; ')})` : ''}. Review and re-approve with enable_server or the Claude Code /discover pane (POST /api/servers/${server.id}/approve).`,
+      `Server "${server.name}" is quarantined: its tools changed since they were approved${parts.length ? ` (${parts.join('; ')})` : ''}. Review and re-approve with enable_server, the web dashboard (npx agent-discover dashboard) or the Claude Code /discover pane (POST /api/servers/${server.id}/approve).`,
       'QUARANTINED',
       409,
     );

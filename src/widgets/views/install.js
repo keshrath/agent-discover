@@ -3,8 +3,7 @@
 // elicitation prompt; when the host cannot show one (consent_required) the plan is
 // shown with where the user can install it instead.
 import { h } from '../lib/dom.js';
-import { action } from '../lib/bridge.js';
-import { badge, plural, provenanceBadges } from '../lib/ui.js';
+import { action, badge, plural } from '../lib/ui.js';
 
 const quote = (a) => (/[\s"'`$]/.test(a) || a === '' ? `"${a.replace(/"/g, '\\"')}"` : a);
 
@@ -68,18 +67,36 @@ export function renderInstall(sc, ctx) {
         h(
           'div',
           { class: 'muted small' },
-          `Install it in Claude Code with /discover ${plan?.package ?? sc.name}, or have an operator set AGENT_DISCOVER_ALLOW_UNCONFIRMED_INSTALL=1.`,
+          `Install it from the web dashboard (npx agent-discover dashboard, Browse), in Claude Code with /discover ${plan?.package ?? sc.name}, or have an operator set AGENT_DISCOVER_ALLOW_UNCONFIRMED_INSTALL=1.`,
         ),
       );
   }
 }
 
-/** The plan as shown before consent. Field-tolerant: absent parts are skipped. */
+const MARK = { ok: '✓', warn: '!', info: '·' };
+
+/**
+ * The plan as shown before consent, every provenance fact spelled out (a warning is never
+ * only a tooltip). Field-tolerant: absent parts are skipped.
+ */
 export function planCard(p) {
   return h(
     'div',
     { class: 'plan' },
-    h('div', { class: 'badges' }, provenanceBadges(p.provenance)),
+    h(
+      'ul',
+      { class: 'facts-list', 'aria-label': 'Checks' },
+      (p.provenance?.length ? p.provenance : [{ label: 'Unverified source', level: 'warn' }]).map(
+        (f) =>
+          h(
+            'li',
+            { class: `fact-${f.level}` },
+            h('span', { class: 'mark', 'aria-hidden': 'true' }, MARK[f.level] ?? '·'),
+            h('span', { class: 'fact-label' }, f.label),
+            f.detail ? h('span', { class: 'muted' }, ` ${f.detail}`) : null,
+          ),
+      ),
+    ),
     p.command ? commandBlock(p.command, p.args ?? []) : null,
     p.url
       ? h(

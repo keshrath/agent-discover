@@ -24,14 +24,15 @@ import {
 } from '@modelcontextprotocol/server';
 import type { AppContext } from '../context.js';
 import { validateServerInput } from '../domain/servers.js';
-import { LOADER_ENV, manualPlan, type InstallPlan } from '../domain/install-plan.js';
+import { manualPlan, type InstallPlan } from '../domain/install-plan.js';
 import { ValidationError } from '../types.js';
 import type { ServerStatus } from '../domain/lifecycle.js';
 import type { HealthResult } from '../domain/pool.js';
 import type { IndexedTool } from '../types.js';
 import type { TrustReport } from '../domain/trust/index.js';
 import { scanTool } from '../domain/trust/hygiene.js';
-import { OUTPUTS, type InstallPlan as PlanView, type Outputs } from '../widgets/types.js';
+import { OUTPUTS, type Outputs } from '../widgets/types.js';
+import { planView } from '../widgets/plan-view.js';
 import { installPlanText, resultText } from '../widgets/text.js';
 import { WIDGET_META, WIDGET_TOOLS } from '../widgets/resources.js';
 
@@ -196,56 +197,6 @@ async function proposedPlan(rt: McpRuntime, a: z.infer<typeof installArgs>): Pro
     args: a.args,
     url: a.url,
   });
-}
-
-/** Presentation view of a domain InstallPlan for the consent prompt, widget and markdown. */
-function planView(plan: InstallPlan): PlanView {
-  const p = plan.provenance;
-  const facts: PlanView['provenance'] = [];
-  if (p.registry) {
-    facts.push({
-      label: `Registry: ${p.registry.name}`,
-      level: p.registry.status === 'active' ? 'ok' : 'warn',
-      detail: `${p.registry.status}, publisher ${p.registry.publisher}`,
-    });
-  } else if (plan.source === 'manual') {
-    facts.push({ label: 'Manual configuration', level: 'warn', detail: 'not from a registry' });
-  }
-  if (p.package) {
-    const v = p.package.version;
-    facts.push({
-      label: `${p.package.ecosystem} ${p.package.name}${v ? `@${v}` : ''}`,
-      level: 'info',
-    });
-  }
-  facts.push(
-    p.pinned
-      ? { label: 'Version pinned', level: 'ok' }
-      : { label: 'Unpinned version', level: 'warn', detail: 'resolves to latest at start' },
-  );
-  for (const c of p.checks) {
-    facts.push({
-      label: c.id,
-      level: c.status === 'pass' ? 'ok' : c.status === 'skipped' ? 'info' : 'warn',
-      detail: c.detail,
-    });
-  }
-  for (const w of plan.warnings) facts.push({ label: 'Warning', level: 'warn', detail: w });
-  const loaderEnv = Object.entries(plan.input.env ?? {}).filter(
-    ([k, v]) => v !== '' && LOADER_ENV.test(k),
-  );
-  return {
-    name: plan.server,
-    transport: plan.transport,
-    ...(plan.command ? { command: plan.command, args: plan.args ?? [] } : {}),
-    ...(plan.url ? { url: plan.url } : {}),
-    ...(p.package ? { package: p.package.name } : {}),
-    ...(p.repository ? { repository: p.repository } : {}),
-    env_keys: plan.requirements.filter((r) => r.kind === 'env').map((r) => r.key),
-    ...(loaderEnv.length ? { loader_env: Object.fromEntries(loaderEnv) } : {}),
-    header_keys: plan.requirements.filter((r) => r.kind === 'header').map((r) => r.key),
-    provenance: facts,
-  };
 }
 
 // Accept is the consent. The one field says what Accept does and starts set (`default`), so a
@@ -485,7 +436,7 @@ export const META_TOOLS = {
             content: [
               {
                 type: 'text',
-                text: `Server "${name}" is quarantined because its tools changed, and this client cannot show the approval prompt. Review and approve it in Claude Code with /discover.`,
+                text: `Server "${name}" is quarantined because its tools changed, and this client cannot show the approval prompt. Review and approve it in the web dashboard (npx agent-discover dashboard) or in Claude Code with /discover.`,
               },
             ],
           }),

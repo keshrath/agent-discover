@@ -296,10 +296,13 @@ describe.skipIf(!E2E)('2-6. one daemon, both eras', () => {
       // The package's own name: a generic word ranks by live npm search, which drifts.
       arguments: { query: 'server-everything' },
     })) as CallToolResult;
-    const names = structured<{ marketplace: Array<{ name: string }> }>(found).marketplace.map(
-      (m) => m.name,
+    // Found as itself, or as the registry entry that publishes it (the npm hit merges into that).
+    const listed = structured<{
+      marketplace: Array<{ name: string; packages: Array<{ identifier: string }> }>;
+    }>(found).marketplace.filter(
+      (m) => m.name === EVERYTHING || m.packages.some((p) => p.identifier === EVERYTHING),
     );
-    expect(names).toContain(EVERYTHING);
+    expect(listed).not.toHaveLength(0);
 
     prompts.length = 0;
     const installed = (await modern.callTool({
@@ -422,7 +425,7 @@ describe.skipIf(!E2E)('2-6. one daemon, both eras', () => {
     expect(prompts[0]).toMatch(
       /Registry: io\.github\.upstash\/context7 \(active, publisher github:upstash\)/,
     );
-    expect(prompts[0]).toMatch(/registry_namespace/);
+    expect(prompts[0]).toMatch(/Publisher verified by the MCP Registry/);
     const out = structured<{ status: string; tool_count: number; index_error?: string }>(r);
     expect(out).toMatchObject({ status: 'installed' });
     if (out.index_error) {
@@ -729,7 +732,7 @@ describe.skipIf(!E2E)('7. migration from 1.4.1', () => {
     const db = new Database(target, { readonly: true });
     try {
       expect(db.prepare("SELECT value FROM _meta WHERE key = 'schema_version'").get()).toEqual({
-        value: '11',
+        value: '12',
       });
       expect(db.prepare('SELECT DISTINCT backend, value FROM server_secrets').all()).toEqual([
         { backend: 'file', value: '' },

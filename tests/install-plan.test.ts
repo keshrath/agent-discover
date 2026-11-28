@@ -14,6 +14,7 @@ import {
   publisherOf,
   type InstallCandidate,
 } from '../src/domain/install-plan.js';
+import { planView } from '../src/widgets/plan-view.js';
 
 // Shape published under schema 2025-09-29 (package versions required, no remote variables).
 const SCHEMA_2025_09_29 = {
@@ -317,6 +318,20 @@ describe('buildInstallPlan', () => {
     expect(remote('http://example.com/sse').warnings).toContain(
       'remote endpoint is not served over https',
     );
+  });
+
+  it('says nothing about pinning for a remote endpoint: it runs what its host serves', () => {
+    const plan = buildInstallPlan(
+      candidate({
+        name: 'a/b',
+        description: '',
+        version: '1',
+        remotes: [{ type: 'sse', url: 'https://x.example/sse' }],
+      }),
+    );
+    const labels = planView(plan).provenance.map((f) => f.label);
+    expect(labels).not.toContain('Unpinned version');
+    expect(labels).not.toContain('Version pinned');
   });
 
   it('stores the parsed remote URL, so no control character reaches the plan', () => {

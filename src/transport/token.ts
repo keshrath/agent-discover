@@ -4,8 +4,10 @@
 // Every POST/PUT/PATCH/DELETE on /api/* must carry `X-Agent-Discover-Token`
 // = a random value minted at daemon start (constant-time compare). GET stays
 // open on loopback. GET /api/token hands it to local non-browser clients (the
-// Claude Code pane, scripts; already able to read the DB): the request guard
-// refuses every request with an Origin, so a web page never learns it.
+// Claude Code pane, scripts; already able to read the DB), and the dashboard
+// page served at `/` has it embedded. The request guard refuses every foreign
+// Origin and no response carries CORS headers, so no other page learns it:
+// it is the dashboard's CSRF token too.
 // /mcp and the stdio shim are unaffected.
 // =============================================================================
 

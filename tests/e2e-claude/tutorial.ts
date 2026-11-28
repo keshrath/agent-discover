@@ -86,9 +86,18 @@ async function record(): Promise<Recording> {
     );
     await step(
       'detail',
-      'A server: Enable or Disable, health, usage, tools, configuration',
+      'A server: its actions, then its parts. Overview shows what it runs and its health',
       async () => {},
       3_500,
+    );
+    await step(
+      'tools',
+      'The letters switch the parts: t Tools, c Config, l Logs, o Overview',
+      async () => {
+        await t.key('t');
+        await t.waitFor(/▸ echo/);
+      },
+      3_000,
     );
     await step('tool', 'Enter on a tool unfolds its description and parameters', async () => {
       await t.focus('▸ echo');
@@ -96,6 +105,15 @@ async function record(): Promise<Recording> {
       await t.key('ENTER');
       await t.waitFor(/text string, required/);
     });
+    await step(
+      'server-logs',
+      "l: this server's own recent calls, failures in red",
+      async () => {
+        await t.key('l');
+        await t.waitFor(/✗ fail/);
+      },
+      3_000,
+    );
     await step(
       'back',
       '‹ Servers (or the 1 key) goes back to the list',
@@ -150,7 +168,7 @@ async function record(): Promise<Recording> {
     );
     await step(
       'install',
-      'A required secret is never typed into the pane: install it disabled, then set it',
+      'A required secret is never typed into the pane: it installs disabled, opened on Config',
       async () => {
         await t.press('Install (disabled)'); // the person's own Tab: the ring never lands there
         await t.waitFor(/installed weather, disabled/, 30_000);

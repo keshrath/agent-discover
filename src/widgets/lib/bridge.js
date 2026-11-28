@@ -106,26 +106,3 @@ function inputHint(args) {
     (Array.isArray(args.queries) ? args.queries.join(', ') : (args.name ?? args.server));
   return q ? `Working on “${q}”…` : 'Working…';
 }
-
-/** Run an async action from a button: disables it, shows progress, surfaces errors inline. */
-export function action(label, fn, opts = {}) {
-  const btn = h('button', { class: ['btn', opts.kind], type: 'button', title: opts.title }, label);
-  btn.addEventListener('click', async () => {
-    btn.disabled = true;
-    const prev = btn.textContent;
-    btn.textContent = opts.busy ?? `${label}…`;
-    try {
-      await fn();
-    } catch (err) {
-      btn.textContent = prev;
-      btn.disabled = false;
-      btn.after(h('span', { class: 'inline-error', role: 'alert' }, err.message));
-      return;
-    }
-    if (btn.isConnected) {
-      btn.textContent = opts.done ?? prev;
-      btn.disabled = Boolean(opts.done);
-    }
-  });
-  return btn;
-}

@@ -5,6 +5,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { request as httpRequest } from 'node:http';
 import { FIXTURE, startTestDaemon, type TestDaemon } from './helpers.js';
+import { manualPlan } from '../src/domain/install-plan.js';
 
 let d: TestDaemon;
 beforeEach(async () => {
@@ -167,23 +168,31 @@ describe('request guard', () => {
     expect((await raw('/api/health', { Host: `localhost:${d.port}` })).status).toBe(200);
   });
 
-  it('rejects every request that carries an Origin (browser pages), loopback ones included', async () => {
+  it('rejects every Origin but the daemon own (the dashboard), and any Origin on /mcp', async () => {
     for (const origin of [
       'https://evil.com',
       'null',
       'file://',
       'http://localhost.evil.com',
       'http://localhost:5173',
-      `http://${host()}`,
+      `http://localhost:${d.port + 1}`,
+      `https://${host()}`,
+      `http://localhost:${d.port}`, // another loopback name than the Host: another origin
     ]) {
       const res = await raw('/api/servers', { Host: host(), Origin: origin });
       expect(res.status).toBe(403);
       expect(res.headers['access-control-allow-origin']).toBeUndefined();
+      expect((await raw('/', { Host: host(), Origin: origin })).status).toBe(403);
       expect((await raw('/mcp', { Host: host(), Origin: origin }, 'POST', '{}')).status).toBe(403);
       expect((await raw('/api/logs', { Host: host(), Origin: origin }, 'OPTIONS')).status).toBe(
         403,
       );
     }
+    const own = await raw('/api/servers', { Host: host(), Origin: `http://${host()}` });
+    expect(own.status).toBe(200);
+    expect(own.headers['access-control-allow-origin']).toBeUndefined();
+    const mcp = await raw('/mcp', { Host: host(), Origin: `http://${host()}` }, 'POST', '{}');
+    expect(mcp.status).toBe(403);
     const plain = await raw('/api/health', { Host: host() });
     expect(plain.status).toBe(200);
     expect(plain.headers['access-control-allow-origin']).toBeUndefined();
@@ -197,5 +206,74 @@ describe('request guard', () => {
       '{}',
     );
     expect(res.status).toBe(415);
+  });
+});
+
+describe('web dashboard routes', () => {
+  it('serves the page with this launch token embedded, under a strict CSP', async () => {
+    const res = await fetch(`${d.base}/`);
+    expect(res.status).toBe(200);
+    const csp = res.headers.get('content-security-policy') ?? '';
+    for (const rule of ["default-src 'none'", "script-src 'self'", "frame-ancestors 'none'"])
+      expect(csp).toContain(rule);
+    expect(res.headers.get('x-frame-options')).toBe('DENY');
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(res.headers.get('access-control-allow-origin')).toBeNull();
+    const html = await res.text();
+    expect(html).toContain(`<meta name="agent-discover-token" content="${d.restToken}">`);
+    expect(html).toContain(`<meta name="agent-discover-pid" content="${process.pid}">`);
+    expect(html).not.toMatch(/<script>|__AGENT_DISCOVER_/);
+    for (const [path, type] of [
+      ['/dashboard.js', 'text/javascript'],
+      ['/dashboard.css', 'text/css'],
+    ]) {
+      const asset = await fetch(d.base + path);
+      expect(asset.status).toBe(200);
+      expect(asset.headers.get('content-type')).toContain(type);
+      expect(await asset.text()).not.toContain(d.restToken);
+    }
+    expect((await (await fetch(`${d.base}/api/health`)).json()).dashboard_url).toBe(`${d.base}/`);
+  });
+
+  it('calls a tool for the tester (token required), and filters logs by server', async () => {
+    const { server } = await d.ctx.lifecycle.install({
+      name: 'up',
+      command: process.execPath,
+      args: [FIXTURE],
+    });
+    const call = (headers: Record<string, string>) =>
+      fetch(`${d.base}/api/servers/${server.id}/call`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...headers },
+        body: JSON.stringify({ tool: 'echo', arguments: { text: 'hi' } }),
+      });
+    expect((await call({})).status).toBe(403);
+    const res = await call({ 'x-agent-discover-token': d.restToken });
+    expect(await res.json()).toMatchObject({ content: [{ type: 'text', text: 'hi' }] });
+    expect(
+      (await api(`/api/servers/${server.id}/call`, { method: 'POST', body: '{}' })).status,
+    ).toBe(400);
+    const logs = async (q: string) => (await (await api(`/api/logs?${q}`)).json()).total;
+    expect(await logs('kind=call&server=up')).toBe(1);
+    expect(await logs('kind=call&server=other')).toBe(0);
+  });
+
+  it('shows the plan with its consent view', async () => {
+    d.ctx.marketplace.plan = async () =>
+      manualPlan({
+        name: 'm',
+        source: 'manual',
+        transport: 'stdio',
+        command: 'node',
+        args: ['x.js'],
+        env: { NODE_OPTIONS: '--require=evil.js', TOKEN: '' },
+      });
+    const plan = await (await api('/api/install/plan?name=m')).json();
+    expect(plan.view).toMatchObject({
+      name: 'm',
+      command: 'node',
+      args: ['x.js'],
+      loader_env: { NODE_OPTIONS: '--require=evil.js' },
+    });
   });
 });

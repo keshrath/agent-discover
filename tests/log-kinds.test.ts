@@ -28,15 +28,20 @@ describe('LogService kind', () => {
     expect(JSON.parse(entry.response)).toMatchObject({ token: 'tok-1', progress: 50 });
   });
 
-  it('filters list by kind', () => {
+  it('filters list and count by kind and server', () => {
     const svc = new LogService();
     svc.push('s', 't', 'r', 1, true);
     svc.pushNotification('s', 'n/m', {});
     svc.pushProgress('s', 1, 10, undefined, undefined);
-    expect(svc.list(100, 0, 'call')).toHaveLength(1);
-    expect(svc.list(100, 0, 'notification')).toHaveLength(1);
-    expect(svc.list(100, 0, 'progress')).toHaveLength(1);
-    expect(svc.count('notification')).toBe(1);
-    expect(svc.count()).toBe(3);
+    svc.push('other', 't', 'r', 1, false);
+    expect(svc.list(100, 0, { kind: 'call' })).toHaveLength(2);
+    expect(svc.list(100, 0, { kind: 'notification' })).toHaveLength(1);
+    expect(svc.list(100, 0, { kind: 'progress' })).toHaveLength(1);
+    expect(svc.list(100, 0, { kind: 'call', server: 'other' })).toMatchObject([
+      { server: 'other', success: false },
+    ]);
+    expect(svc.count({ kind: 'notification' })).toBe(1);
+    expect(svc.count({ server: 's' })).toBe(3);
+    expect(svc.count()).toBe(4);
   });
 });

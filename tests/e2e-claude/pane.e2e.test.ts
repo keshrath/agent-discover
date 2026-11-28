@@ -56,7 +56,7 @@ describe.skipIf(!E2E)('/discover pane in Claude Code', () => {
       const s = await t.waitFor(/Tab moves · Enter presses[\s\S]*remote-api\s+disabled/);
       expect(s).toMatch(/1: Servers\s+2: Browse\s+3: Logs\s+4: Audit\s+r: Refresh/);
       expect(s).toMatch(/Tab moves · Enter presses · ↑↓ scroll · Esc to the prompt/);
-      expect(s).toMatch(/4 MCP servers · 1 enabled · 1 to review/); // drifty is held, not in use
+      expect(s).toMatch(/MCP servers 1\/4 enabled · 1 to review\s+Open in browser/); // drifty is held
       expect(s).toMatch(/! drifty\s+quarantined/);
       expect(s).toMatch(/its tools changed: blocked until you review them · 9 tools/);
       expect(s).toMatch(/● fixture\s+enabled/);
@@ -70,19 +70,33 @@ describe.skipIf(!E2E)('/discover pane in Claude Code', () => {
       t.shot('servers');
     });
 
-    it('server detail: health checked on open, usage, tools, config keys', async () => {
+    it('server detail in parts: health checked on open, tools, config keys, its own calls', async () => {
       await t.press('fixture');
       const s = await t.waitFor(/Health\s+healthy in \d+ ms/);
       expect(s).toMatch(/‹ Servers/);
       expect(s).toMatch(/fixture\s+● enabled · connected/);
       expect(s).toMatch(/Calls\s+3 calls, 1 failed, \d+ ms avg/);
-      expect(s).toMatch(/Tools 9/);
-      expect(s).toMatch(/▸ echo\s+Echo text back\s+1 call/);
-      expect(s).toMatch(/▸ fail\s+Always fails with an error result\s+1\/1 failed/);
-      expect(s).toMatch(/FIXTURE_TOKEN env · in the config\s+\[ Store as secret \]/);
-      expect(s).not.toContain('fixture-token-value');
+      expect(s).toMatch(/o: Overview\s+t: Tools 9\s+c: Config 1\s+l: Logs/);
+      expect(s).not.toMatch(/▸ echo/); // one part at a time
       await landsOn(t, 'Check health'); // never on Disable: Enter twice must not switch it off
       t.shot('detail');
+      // A part's hotkey shows it and puts the ring on its button, above what it replaced.
+      await t.key('c');
+      const config = await t.waitFor(/FIXTURE_TOKEN env · in the config\s+\[ Store as secret \]/);
+      expect(config).not.toContain('fixture-token-value');
+      await landsOn(t, /Config 1$/);
+      t.shot('detail-config');
+      await t.key('l');
+      const calls = await t.waitFor(/✗ fail\s+[\d.]+ m?s/);
+      expect(calls).toMatch(/✓ echo\s+[\d.]+ m?s/);
+      expect(calls).not.toMatch(/fixture\/echo/); // this server's calls, by tool
+      await landsOn(t, /Logs$/);
+      t.shot('detail-logs');
+      await t.key('t');
+      const tools = await t.waitFor(/▸ echo\s+Echo text back\s+1 call/);
+      expect(tools).toMatch(/▸ fail\s+Always fails with an error result\s+1\/1 failed/);
+      await landsOn(t, /Tools 9$/);
+      t.shot('detail-tools');
     });
 
     it('a tool unfolds its parameters', async () => {
@@ -96,6 +110,7 @@ describe.skipIf(!E2E)('/discover pane in Claude Code', () => {
     });
 
     it('a secret is set with the CLI, never typed into the pane, and shows as stored', async () => {
+      await t.key('c');
       await t.focus('+ Secret');
       await t.type('API_TOKEN');
       await t.key('ENTER');
@@ -116,11 +131,13 @@ describe.skipIf(!E2E)('/discover pane in Claude Code', () => {
       await t.press('‹ Servers');
       await landsOn(t, 'fixture'); // back on the row it came from
       await t.press('remote-api');
-      const s = await t.waitFor(/Authorization header · in the config/);
-      expect(s).toMatch(/Connects to\s+http:\/\/127\.0\.0\.1:\d+\/mcp \(streamable-http\)/);
+      const s = await t.waitFor(/Connects to\s+http:\/\/127\.0\.0\.1:\d+\/mcp \(streamable-http\)/);
       expect(s).toMatch(/Health\s+not checked yet/);
       expect(s).not.toMatch(/Sign-in|Sign in/);
-      expect(s).not.toContain('static-secret-value');
+      await t.key('c');
+      expect(await t.waitFor(/Authorization header · in the config/)).not.toContain(
+        'static-secret-value',
+      );
       t.shot('detail-remote');
     });
 
@@ -154,6 +171,9 @@ describe.skipIf(!E2E)('/discover pane in Claude Code', () => {
       await t.press(/^▸ io\.example\/weather$/);
       const plan = await t.waitFor(/Install weather 1\.2\.0\?/);
       expect(plan).toMatch(/Connects to/);
+      // Provenance in words, as every surface says it: never a check id.
+      expect(plan).toMatch(/✓ Publisher verified by the MCP Registry/);
+      expect(plan).not.toMatch(/registry_namespace|_mcp_name/);
       expect(plan).toMatch(/! X-Weather-Key header · required · secret/);
       expect(plan).toMatch(/npx -y agent-discover@\^3\.3 secret set weather X-Weather-Key/);
       expect(plan).toMatch(/It installs disabled: it can be enabled once X-Weather-Key is set/);
@@ -163,7 +183,7 @@ describe.skipIf(!E2E)('/discover pane in Claude Code', () => {
       await t.press('Install (disabled)');
       const done = await t.waitInPane(/✓ installed weather, disabled: set X-Weather-Key/, 30_000);
       expect(done).toMatch(/weather\s+○ disabled/);
-      expect(done).toMatch(/Source\s+registry · io\.example\/weather/);
+      // It opens on Config: what it waits for, and the command that sets it.
       expect(done).toMatch(/npx -y agent-discover@\^3\.3 secret set weather X-Weather-Key/);
       t.shot('installed-waiting');
       await w.secret('weather', 'X-Weather-Key', 'wk-secret-999');
@@ -171,6 +191,8 @@ describe.skipIf(!E2E)('/discover pane in Claude Code', () => {
       await t.press('Enable');
       await t.waitInPane(/✓ enabled weather \(\d+ tools\)/, 30_000);
       expect(t.text()).not.toContain('wk-secret');
+      await t.key('o');
+      await t.waitFor(/Source\s+registry · io\.example\/weather/);
       t.shot('installed');
       const secrets = await w.api<Array<{ key: string }>>(
         'GET',
@@ -182,8 +204,9 @@ describe.skipIf(!E2E)('/discover pane in Claude Code', () => {
     it('logs: recent calls, a failure with its error under it', async () => {
       await t.key('3');
       const s = await t.waitFor(/Recent calls \d+ · newest first/);
-      expect(s).toMatch(/✓ fixture\/echo\s+\d+ ms/);
-      expect(s).toMatch(/✗ fixture\/fail\s+\d+ ms/);
+      // A first call can take a second: its latency then reads in seconds.
+      expect(s).toMatch(/✓ fixture\/echo\s+[\d.]+ m?s/);
+      expect(s).toMatch(/✗ fixture\/fail\s+[\d.]+ m?s/);
       expect(s).toMatch(/\n[│\s]+boom/);
       t.shot('logs');
     });
@@ -237,6 +260,9 @@ describe.skipIf(!E2E)('/discover pane in Claude Code', () => {
       await t.press('fixture');
       await t.waitFor(/Tools 9/);
       t.shot('sidebar-detail');
+      await t.key('t');
+      await t.waitFor(/▸ echo/);
+      t.shot('sidebar-detail-tools');
       await t.key('2');
       await t.key('2'); // the same tab again asks to type
       await landsOn(t, 'Search');
@@ -392,6 +418,25 @@ describe.skipIf(!E2E)('/discover pane in Claude Code', () => {
       await t.waitInPane(/✓ approved fixture: quarantine lifted/);
     });
 
+    it("a description's newlines, tabs and escapes never break its row", async () => {
+      await w.api('POST', '/api/servers', {
+        name: 'hostile',
+        command: process.execPath,
+        args: ['C:/nope/hostile.mjs'],
+        description: 'first line\nsecond\tline \x1b[31mred\x1b[0m\r\nthird',
+      });
+      await t.key('1');
+      const s = await t.waitFor(
+        /○ hostile\s+disabled\s+0 tools · (?:\d+ errors? · )?first line second line red third/,
+      );
+      expect(s).not.toMatch(/^\W*(second|third)/m);
+      t.shot('hostile-row');
+      await w.api('DELETE', `/api/servers/${await id(w, 'hostile')}`);
+      const deadline = Date.now() + 20_000;
+      while (Date.now() < deadline && /hostile/.test(t.text())) await sleep(200);
+      expect(t.text()).not.toMatch(/hostile/);
+    });
+
     it('a server that dies on start says why; one removed elsewhere leaves its detail', async () => {
       await w.api('POST', '/api/servers', {
         name: 'broken',
@@ -405,7 +450,7 @@ describe.skipIf(!E2E)('/discover pane in Claude Code', () => {
       const s = await t.waitInPane(/✗ broken is unhealthy: Failed to connect/);
       expect(s).toMatch(/Cannot find module/);
       expect(s).toMatch(/Health\s+unhealthy in \d+ ms: /);
-      expect(s).not.toMatch(/MODULE_NOT_FOUND|requireStack/);
+      expect(s).not.toMatch(/MODULE_NOT_FOUND|requireStack|stderr:|node:internal/);
       t.shot('unhealthy');
       await w.api('DELETE', `/api/servers/${await id(w, 'broken')}`);
       await t.waitInPane(/! broken was uninstalled elsewhere/);
@@ -504,6 +549,7 @@ describe.skipIf(!E2E)('/discover pane in Claude Code', () => {
         await t.waitFor(new RegExp(name));
         await t.press(new RegExp(`${name}$`));
         await t.waitFor(/Tools 9/);
+        await t.key('c');
         await t.focus('+ Secret');
         const sid = await id(w, name);
         setTimeout(() => {
@@ -552,6 +598,7 @@ describe.skipIf(!E2E)('/discover pane in Claude Code', () => {
       await t.key('1');
       await t.press(/drifty$/);
       await t.waitFor(/Its tools changed/, 30_000);
+      await t.key('c');
       await t.focus('+ Secret');
       const { hashes } = await w.api<{ hashes: string[] }>('GET', `/api/servers/${drifty}/trust`);
       setTimeout(() => void w.api('POST', `/api/servers/${drifty}/approve`, { hashes }), 300);

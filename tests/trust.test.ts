@@ -432,14 +432,14 @@ describe('REST token', () => {
     await startDaemon();
   });
 
-  it('GET /api/token: only requests without an Origin may read it', async () => {
+  it('GET /api/token: no foreign Origin may read it', async () => {
     const host = `127.0.0.1:${d!.port}`;
     const ok = await raw('/api/token', { host });
     expect(ok.status).toBe(200);
     expect(JSON.parse(ok.body)).toEqual({ token: d!.restToken, header: 'x-agent-discover-token' });
-    // no origin, the daemon's own included, ever learns it
+    // no other origin ever learns it (the dashboard, the daemon's own origin, has it embedded)
     for (const origin of [
-      `http://${host}`,
+      `http://localhost:${d!.port}`,
       'http://localhost:5173',
       'http://127.0.0.1:1',
       'https://evil.example',

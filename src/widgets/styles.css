@@ -1,60 +1,74 @@
-/* Shared widget styles. Colors/fonts/radii use the MCP Apps host style variables
-   (McpUiStyleVariableKey). The defaults below apply only when the host does not
-   provide them: hosts set the variables inline on <html>, which wins over :root. */
+/* Shared styles of the MCP Apps widget and the web dashboard (one design language with the
+   agent-tasks and agent-knowledge dashboards: system fonts, 8px spacing, 6px radius, 1px
+   borders, accent #059669). Colors/fonts/radii use the MCP Apps host style variables
+   (McpUiStyleVariableKey): the defaults below apply only when the host does not provide
+   them, since hosts set the variables inline on <html>, which wins over :root. The
+   dashboard sets data-theme from prefers-color-scheme. */
 :root {
   color-scheme: light;
+  --accent: #059669;
+  --accent-strong: #047857;
+  --accent-soft: #ecfdf5;
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-6: 24px;
   --color-background-primary: #ffffff;
-  --color-background-secondary: #f6f7f9;
-  --color-background-tertiary: #eef1f4;
-  --color-background-info: #e8f1f7;
-  --color-background-success: #e7f5ec;
-  --color-background-warning: #fdf4e3;
-  --color-background-danger: #fdecec;
-  --color-text-primary: #1b1f24;
-  --color-text-secondary: #57606a;
-  --color-text-tertiary: #8b949e;
-  --color-text-info: #2f6c8f;
-  --color-text-success: #1f7a3f;
-  --color-text-warning: #8a5a00;
-  --color-text-danger: #b42318;
+  --color-background-secondary: #f7f8fa;
+  --color-background-tertiary: #eef0f3;
+  --color-background-info: #eff6ff;
+  --color-background-success: #ecfdf5;
+  --color-background-warning: #fffbeb;
+  --color-background-danger: #fef2f2;
+  --color-text-primary: #111827;
+  --color-text-secondary: #4b5563;
+  --color-text-tertiary: #6b7280;
+  --color-text-info: #1d4ed8;
+  --color-text-success: #047857;
+  --color-text-warning: #b45309;
+  --color-text-danger: #b91c1c;
   --color-text-inverse: #ffffff;
-  --color-border-primary: #d0d7de;
-  --color-border-secondary: #e4e8ec;
-  --color-ring-primary: #5d8da8;
-  --color-background-inverse: #3f6f8a;
-  --font-sans: Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
-  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --color-border-primary: #d1d5db;
+  --color-border-secondary: #e5e7eb;
+  --color-ring-primary: #059669;
+  --color-background-inverse: #059669;
+  --font-sans: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, 'Cascadia Mono', Menlo, Consolas, monospace;
   --font-text-sm-size: 13px;
   --font-text-xs-size: 12px;
   --font-heading-sm-size: 15px;
   --font-weight-medium: 500;
   --font-weight-semibold: 600;
   --border-radius-sm: 6px;
-  --border-radius-md: 8px;
-  --border-radius-lg: 12px;
+  --border-radius-md: 6px;
+  --border-radius-lg: 8px;
   --border-radius-full: 999px;
-  --shadow-sm: 0 1px 2px rgb(0 0 0 / 6%);
+  --shadow-sm: 0 1px 2px rgb(16 24 40 / 5%);
 }
 :root[data-theme='dark'] {
   color-scheme: dark;
-  --color-background-primary: #16191d;
-  --color-background-secondary: #1d2126;
-  --color-background-tertiary: #252a30;
-  --color-background-info: #16303f;
-  --color-background-success: #15301f;
-  --color-background-warning: #3a2c10;
-  --color-background-danger: #3d1a1a;
-  --color-text-primary: #e6e9ed;
-  --color-text-secondary: #a3acb6;
-  --color-text-tertiary: #737d88;
-  --color-text-info: #8cc3e0;
-  --color-text-success: #7bd59a;
-  --color-text-warning: #f0c060;
-  --color-text-danger: #ff8f86;
-  --color-border-primary: #343a42;
-  --color-border-secondary: #2a3036;
-  --color-ring-primary: #7fb0cc;
-  --color-background-inverse: #3f7392;
+  --accent: #10b981;
+  --accent-strong: #34d399;
+  --accent-soft: #06261c;
+  --color-background-primary: #15181d;
+  --color-background-secondary: #0f1115;
+  --color-background-tertiary: #1f232a;
+  --color-background-info: #13213b;
+  --color-background-success: #0a2a1f;
+  --color-background-warning: #2d2208;
+  --color-background-danger: #2f1213;
+  --color-text-primary: #e5e7eb;
+  --color-text-secondary: #a1a8b3;
+  --color-text-tertiary: #7d8590;
+  --color-text-info: #93c5fd;
+  --color-text-success: #34d399;
+  --color-text-warning: #fbbf24;
+  --color-text-danger: #f87171;
+  --color-border-primary: #353b45;
+  --color-border-secondary: #262b33;
+  --color-ring-primary: #34d399;
+  --color-background-inverse: #059669;
   --shadow-sm: 0 1px 2px rgb(0 0 0 / 40%);
 }
 
@@ -541,4 +555,118 @@ textarea.sf-input {
 }
 .sf-field .btn.ghost.sm {
   align-self: flex-start;
+}
+
+/* install plan facts, spelled out */
+.facts-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+.facts-list li {
+  display: flex;
+  gap: var(--sp-2);
+  align-items: baseline;
+  background: none;
+}
+.facts-list .mark {
+  width: 1em;
+  text-align: center;
+  font-weight: var(--font-weight-semibold);
+  flex-shrink: 0;
+}
+.facts-list .fact-ok .mark {
+  color: var(--color-text-success);
+}
+.facts-list .fact-warn .mark {
+  color: var(--color-text-warning);
+}
+.facts-list .fact-info .mark {
+  color: var(--color-text-tertiary);
+}
+.fact-label {
+  font-weight: var(--font-weight-medium);
+}
+.badges.inline {
+  margin-top: 0;
+  align-items: center;
+}
+
+/* charts (lib/charts.js) */
+.bars {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+.bar-row {
+  display: grid;
+  grid-template-columns: minmax(80px, 34%) 1fr auto;
+  gap: var(--sp-3);
+  align-items: center;
+  font-size: var(--font-text-xs-size);
+}
+.bar-svg {
+  width: 100%;
+  height: 8px;
+  display: block;
+}
+.bar-track {
+  fill: var(--color-background-tertiary);
+}
+.bar-ok {
+  fill: var(--accent);
+}
+.bar-bad {
+  fill: var(--color-text-danger);
+}
+.bar-hit {
+  fill: transparent;
+}
+.bar-value {
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+  text-align: right;
+  min-width: 4.5em;
+}
+.t-bad {
+  color: var(--color-text-danger);
+}
+.t-warn {
+  color: var(--color-text-warning);
+}
+.t-ok {
+  color: var(--color-text-success);
+}
+.chart-empty {
+  color: var(--color-text-tertiary);
+  font-size: var(--font-text-xs-size);
+  padding: var(--sp-3) 0;
+}
+.timeline {
+  margin: 0;
+}
+.timeline-svg {
+  width: 100%;
+  height: 96px;
+  display: block;
+}
+.timeline .axis {
+  stroke: var(--color-border-primary);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+.timeline-axis {
+  display: flex;
+  justify-content: space-between;
+  font-size: var(--font-text-xs-size);
+  color: var(--color-text-tertiary);
+  margin-top: var(--sp-1);
+  font-variant-numeric: tabular-nums;
 }

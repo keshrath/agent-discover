@@ -180,7 +180,7 @@ describe('renderers', () => {
     };
     expect(installServerText(base)).toMatch(/declined.*do not retry/);
     expect(installServerText({ ...base, status: 'consent_required' })).toMatch(
-      /`\/discover w`.*AGENT_DISCOVER_ALLOW_UNCONFIRMED_INSTALL=1/,
+      /`npx agent-discover dashboard`.*`\/discover w`.*AGENT_DISCOVER_ALLOW_UNCONFIRMED_INSTALL=1/,
     );
     expect(
       installServerText({ ...base, status: 'installed', tool_count: 2, tools: ['a', 'b'] }),

@@ -2,8 +2,7 @@
 // Tool tester: schema-driven form + verbatim CallToolResult viewer.
 // Used by the tester widget and inline ("Try") in search results.
 import { h } from '../lib/dom.js';
-import { action } from '../lib/bridge.js';
-import { annotationBadges, badge, link } from '../lib/ui.js';
+import { action, annotationBadges, badge, link } from '../lib/ui.js';
 import { buildForm } from '../lib/schema-form.js';
 
 /** renderTester(get_tool structuredContent, ctx) -> Node */

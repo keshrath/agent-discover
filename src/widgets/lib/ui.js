@@ -38,14 +38,6 @@ export function badge(text, tone = 'neutral', title) {
   return h('span', { class: ['badge', tone], title }, text);
 }
 
-const FACT_TONE = { ok: 'success', warn: 'warning', info: 'neutral' };
-
-/** Provenance facts → trust badges. No facts is itself shown as a warning. */
-export function provenanceBadges(facts) {
-  if (!facts?.length) return [badge('Unverified source', 'warning')];
-  return facts.map((f) => badge(f.label, FACT_TONE[f.level] ?? 'neutral', f.detail));
-}
-
 export function annotationBadges(a = {}) {
   const out = [];
   if (a.readOnlyHint) out.push(badge('read-only', 'success'));
@@ -88,4 +80,32 @@ export function header(title, subtitle) {
       subtitle ? h('div', { class: 'muted' }, subtitle) : null,
     ),
   );
+}
+
+/** Run an async action from a button: disables it, shows progress, surfaces errors inline. */
+export function action(label, fn, opts = {}) {
+  const btn = h(
+    'button',
+    { class: ['btn', opts.kind], type: 'button', title: opts.title, 'aria-label': opts.aria },
+    label,
+  );
+  btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    const prev = btn.textContent;
+    btn.textContent = opts.busy ?? `${label}…`;
+    if (btn.nextElementSibling?.classList.contains('inline-error')) btn.nextElementSibling.remove();
+    try {
+      await fn();
+    } catch (err) {
+      btn.textContent = prev;
+      btn.disabled = false;
+      btn.after(h('span', { class: 'inline-error', role: 'alert' }, err.message));
+      return;
+    }
+    if (btn.isConnected) {
+      btn.textContent = opts.done ?? prev;
+      btn.disabled = Boolean(opts.done);
+    }
+  });
+  return btn;
 }

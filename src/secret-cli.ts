@@ -12,8 +12,8 @@
 // on AGENT_DISCOVER_PORT (`--port`) like every client. Only the outcome is printed.
 // =============================================================================
 
-import type { Config } from './config.js';
-import { baseUrl, ensureDaemon } from './shim.js';
+import { baseUrl, type Config } from './config.js';
+import { ensureDaemon } from './shim.js';
 import { isSecretKey, isServerName } from './domain/servers.js';
 
 /** The secret commands' usage lines, without the leading `usage:`. */
